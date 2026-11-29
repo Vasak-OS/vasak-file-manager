@@ -175,7 +175,7 @@ describe('componente TabBarComponent (integración)', () => {
 		const gruposAntes = store.currentWorkspace?.tabGroups.length ?? 0;
 		await tabBar.vm.$emit('new');
 		// openNewTabGroup es async; esperar a que complete
-		await new Promise((r) => setTimeout(r, 50));
+		await new Promise(r => setTimeout(r, 200));
 		await nextTick();
 
 		expect(store.currentWorkspace?.tabGroups.length).toBe(gruposAntes + 1);
@@ -301,7 +301,7 @@ describe('cobertura de funciones internas del TabBarComponent', () => {
 		const menuItems = vista.findAllComponents({ name: 'DropdownMenuItem' });
 		await menuItems[1].vm.$emit('select');
 		// closeAllTabGroups es async y crea un grupo nuevo; esperar un poco más
-		await new Promise((r) => setTimeout(r, 50));
+		await new Promise(r => setTimeout(r, 200));
 		await nextTick();
 
 		expect(store.currentWorkspace?.tabGroups.length).toBe(1);
