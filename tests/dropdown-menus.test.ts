@@ -61,12 +61,9 @@ function theMenu(): HTMLElement | null {
 
 function openTheMenu() {
 	// El trigger es el ActionButton con icono "redeyes-symbolic"
-	const trigger = document.querySelector<HTMLElement>(
-		'button:has(> svg[data-icon="redeyes-symbolic"])',
-	) ??
-		document.querySelector<HTMLElement>(
-			'button:has(> span > svg[data-icon="redeyes-symbolic"])',
-		) ??
+	const trigger =
+		document.querySelector<HTMLElement>('button:has(> svg[data-icon="redeyes-symbolic"])') ??
+		document.querySelector<HTMLElement>('button:has(> span > svg[data-icon="redeyes-symbolic"])') ??
 		document.querySelector<HTMLElement>('button[title="Mostrar elementos"]') ??
 		document.querySelector<HTMLElement>('[aria-haspopup="dialog"]');
 	trigger?.click();
