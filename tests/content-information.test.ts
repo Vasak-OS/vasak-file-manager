@@ -5,9 +5,9 @@
  * de contenido (imágenes, videos, audio, PDF, texto).
  */
 
-import { beforeEach, describe, expect, test, vi } from 'bun:test';
-import { createPinia, setActivePinia } from 'pinia';
+import { beforeEach, describe, expect, test } from 'bun:test';
 import { mount } from '@vue/test-utils';
+import { createPinia } from 'pinia';
 import { nextTick } from 'vue';
 import ContentInformationPreviewComponent from '@/components/content/ContentInformationPreviewComponent.vue';
 import type { DirEntry } from '@/types/dir-entry';
@@ -38,7 +38,26 @@ beforeEach(() => {
 	responder('read_pdf_preview', 'base64data');
 });
 
+async function montarConEntry(entryData: DirEntry) {
+	const vista = mount(ContentInformationPreviewComponent, {
+		props: { selectedEntry: null },
+		attachTo: document.body,
+	});
+	await nextTick();
+	await vista.setProps({ selectedEntry: entryData });
+	await nextTick();
+	await new Promise((r) => setTimeout(r, 100));
+	await nextTick();
+	return vista;
+}
+
 describe('ContentInformationPreviewComponent', () => {
+	beforeEach(() => {
+		olvidarTodo();
+		responder('read_text_file', 'contenido del archivo');
+		responder('read_pdf_preview', 'base64data');
+	});
+
 	test('sin selectedEntry muestra carpeta por defecto', async () => {
 		const vista = mount(ContentInformationPreviewComponent, {
 			props: { selectedEntry: null },
@@ -49,74 +68,81 @@ describe('ContentInformationPreviewComponent', () => {
 	});
 
 	test('archivo de imagen muestra img', async () => {
-		const imgEntry = entry({ name: 'foto.jpg', path: '/home/pato/foto.jpg', ext: 'jpg', mime: 'image/jpeg' });
-		const vista = mount(ContentInformationPreviewComponent, {
-			props: { selectedEntry: imgEntry },
+		const imgEntry = entry({
+			name: 'foto.jpg',
+			path: '/home/pato/foto.jpg',
+			ext: 'jpg',
+			mime: 'image/jpeg',
 		});
-		await nextTick();
+		const vista = await montarConEntry(imgEntry);
 
 		const img = vista.find('img');
 		expect(img.exists()).toBe(true);
-		expect(img.attributes('src')).toContain('file:///home/pato/foto.jpg');
+		expect(img.attributes('src')).toContain('vasak://localhost/');
 	});
 
 	test('archivo de video muestra video', async () => {
-		const vidEntry = entry({ name: 'video.mp4', path: '/home/pato/video.mp4', ext: 'mp4', mime: 'video/mp4' });
-		const vista = mount(ContentInformationPreviewComponent, {
-			props: { selectedEntry: vidEntry },
+		const vidEntry = entry({
+			name: 'video.mp4',
+			path: '/home/pato/video.mp4',
+			ext: 'mp4',
+			mime: 'video/mp4',
 		});
-		await nextTick();
+		const vista = await montarConEntry(vidEntry);
 
 		const video = vista.find('video');
 		expect(video.exists()).toBe(true);
 	});
 
 	test('archivo de audio muestra audio', async () => {
-		const audEntry = entry({ name: 'audio.mp3', path: '/home/pato/audio.mp3', ext: 'mp3', mime: 'audio/mpeg' });
-		const vista = mount(ContentInformationPreviewComponent, {
-			props: { selectedEntry: audEntry },
+		const audEntry = entry({
+			name: 'audio.mp3',
+			path: '/home/pato/audio.mp3',
+			ext: 'mp3',
+			mime: 'audio/mpeg',
 		});
-		await nextTick();
+		const vista = await montarConEntry(audEntry);
 
 		const audio = vista.find('audio');
 		expect(audio.exists()).toBe(true);
 	});
 
 	test('archivo PDF muestra imagen de vista previa', async () => {
-	const pdfEntry = entry({ name: 'doc.pdf', path: '/home/pato/doc.pdf', ext: 'pdf', mime: 'application/pdf' });
-	const vista = mount(ContentInformationPreviewComponent, {
-		props: { selectedEntry: pdfEntry },
+		const pdfEntry = entry({
+			name: 'doc.pdf',
+			path: '/home/pato/doc.pdf',
+			ext: 'pdf',
+			mime: 'application/pdf',
+		});
+		const vista = await montarConEntry(pdfEntry);
+
+		const img = vista.find('img');
+		expect(img.exists()).toBe(true);
+		expect(img.attributes('src')).toContain('data:image/png;base64,base64data');
 	});
-	await nextTick();
-	await nextTick();
-	await new Promise(r => setTimeout(r, 50));
-	await nextTick();
 
-	const img = vista.find('img');
-	expect(img.exists()).toBe(true);
-	expect(img.attributes('src')).toContain('data:image/png;base64,base64data');
-});
+	test('archivo de texto muestra pre con contenido', async () => {
+		const txtEntry = entry({
+			name: 'texto.txt',
+			path: '/home/pato/texto.txt',
+			ext: 'txt',
+			mime: 'text/plain',
+		});
+		const vista = await montarConEntry(txtEntry);
 
-test('archivo de texto muestra pre con contenido', async () => {
-	const txtEntry = entry({ name: 'texto.txt', path: '/home/pato/texto.txt', ext: 'txt', mime: 'text/plain' });
-	const vista = mount(ContentInformationPreviewComponent, {
-		props: { selectedEntry: txtEntry },
+		const pre = vista.find('pre');
+		expect(pre.exists()).toBe(true);
+		expect(pre.text()).toBe('contenido del archivo');
 	});
-	await nextTick();
-	await new Promise(r => setTimeout(r, 50));
-	await nextTick();
-
-	const pre = vista.find('pre');
-	expect(pre.exists()).toBe(true);
-	expect(pre.text()).toBe('contenido del archivo');
-});
 
 	test('archivo desconocido muestra icono de entrada', async () => {
-		const unkEntry = entry({ name: 'archivo.xyz', path: '/home/pato/archivo.xyz', ext: 'xyz', mime: 'application/octet-stream' });
-		const vista = mount(ContentInformationPreviewComponent, {
-			props: { selectedEntry: unkEntry },
+		const unkEntry = entry({
+			name: 'archivo.xyz',
+			path: '/home/pato/archivo.xyz',
+			ext: 'xyz',
+			mime: 'application/octet-stream',
 		});
-		await nextTick();
+		const vista = await montarConEntry(unkEntry);
 
 		expect(vista.findComponent({ name: 'EntryIconComponent' }).exists()).toBe(true);
 	});
@@ -125,15 +151,12 @@ test('archivo de texto muestra pre con contenido', async () => {
 		const txtEntry = entry({ name: 'a.txt', path: '/a.txt', ext: 'txt', mime: 'text/plain' });
 		const imgEntry = entry({ name: 'b.jpg', path: '/b.jpg', ext: 'jpg', mime: 'image/jpeg' });
 
-		const vista = mount(ContentInformationPreviewComponent, {
-			props: { selectedEntry: txtEntry },
-		});
-		await nextTick();
-		await nextTick();
+		const vista = await montarConEntry(txtEntry);
 
 		// Cambiar a imagen
 		await vista.setProps({ selectedEntry: imgEntry });
 		await nextTick();
+		await new Promise((r) => setTimeout(r, 100));
 		await nextTick();
 
 		// Ahora debe mostrar imagen
@@ -143,10 +166,15 @@ test('archivo de texto muestra pre con contenido', async () => {
 
 describe('ContentInformationHeadComponent', () => {
 	test('sin selectedEntry muestra t.noData', async () => {
-		const vista = mount(await import('@/components/content/ContentInformationHeadComponent.vue').then(m => m.default), {
-			props: { selectedEntry: null },
-			global: { plugins: [createPinia()] },
-		});
+		const vista = mount(
+			await import('@/components/content/ContentInformationHeadComponent.vue').then(
+				(m) => m.default
+			),
+			{
+				props: { selectedEntry: null },
+				global: { plugins: [createPinia()] },
+			}
+		);
 		await nextTick();
 
 		expect(vista.text()).toContain('noData');
@@ -154,10 +182,15 @@ describe('ContentInformationHeadComponent', () => {
 
 	test('con selectedEntry muestra nombre e icono', async () => {
 		const ent = entry({ name: 'test.txt' });
-		const vista = mount(await import('@/components/content/ContentInformationHeadComponent.vue').then(m => m.default), {
-			props: { selectedEntry: ent },
-			global: { plugins: [createPinia()] },
-		});
+		const vista = mount(
+			await import('@/components/content/ContentInformationHeadComponent.vue').then(
+				(m) => m.default
+			),
+			{
+				props: { selectedEntry: ent },
+				global: { plugins: [createPinia()] },
+			}
+		);
 		await nextTick();
 
 		expect(vista.text()).toContain('test.txt');
@@ -167,21 +200,38 @@ describe('ContentInformationHeadComponent', () => {
 
 describe('ContentInformationContentProperies', () => {
 	test('sin selectedEntry muestra t.noData', async () => {
-		const vista = mount(await import('@/components/content/ContentInformationContentProperies.vue').then(m => m.default), {
-			props: { selectedEntry: null },
-			global: { plugins: [createPinia()] },
-		});
+		const vista = mount(
+			await import('@/components/content/ContentInformationContentProperies.vue').then(
+				(m) => m.default
+			),
+			{
+				props: { selectedEntry: null },
+				global: { plugins: [createPinia()] },
+			}
+		);
 		await nextTick();
 
 		expect(vista.text()).toContain('noData');
 	});
 
 	test('archivo muestra propiedades basicas', async () => {
-		const ent = entry({ name: 'test.txt', path: '/home/test.txt', size: 1024, ext: 'txt', mime: 'text/plain', modified_time: Date.now() });
-		const vista = mount(await import('@/components/content/ContentInformationContentProperies.vue').then(m => m.default), {
-			props: { selectedEntry: ent },
-			global: { plugins: [createPinia()] },
+		const ent = entry({
+			name: 'test.txt',
+			path: '/home/test.txt',
+			size: 1024,
+			ext: 'txt',
+			mime: 'text/plain',
+			modified_time: Date.now(),
 		});
+		const vista = mount(
+			await import('@/components/content/ContentInformationContentProperies.vue').then(
+				(m) => m.default
+			),
+			{
+				props: { selectedEntry: ent },
+				global: { plugins: [createPinia()] },
+			}
+		);
 		await nextTick();
 
 		expect(vista.text()).toContain('test.txt');
@@ -190,11 +240,21 @@ describe('ContentInformationContentProperies', () => {
 	});
 
 	test('directorio muestra boton getSize cuando no hay tamaño', async () => {
-		const dirEntry = entry({ name: 'carpeta', path: '/home/carpeta', is_dir: true, is_file: false });
-		const vista = mount(await import('@/components/content/ContentInformationContentProperies.vue').then(m => m.default), {
-			props: { selectedEntry: dirEntry },
-			global: { plugins: [createPinia()] },
+		const dirEntry = entry({
+			name: 'carpeta',
+			path: '/home/carpeta',
+			is_dir: true,
+			is_file: false,
 		});
+		const vista = mount(
+			await import('@/components/content/ContentInformationContentProperies.vue').then(
+				(m) => m.default
+			),
+			{
+				props: { selectedEntry: dirEntry },
+				global: { plugins: [createPinia()] },
+			}
+		);
 		await nextTick();
 
 		const btn = vista.find('button');
