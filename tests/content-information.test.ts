@@ -5,13 +5,28 @@
  * de contenido (imágenes, videos, audio, PDF, texto).
  */
 
-import { beforeEach, describe, expect, test } from 'bun:test';
-import { mount } from '@vue/test-utils';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { mount as vtuMount } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { nextTick } from 'vue';
+import ContentInformationContentProperies from '@/components/content/ContentInformationContentProperies.vue';
 import ContentInformationPreviewComponent from '@/components/content/ContentInformationPreviewComponent.vue';
 import type { DirEntry } from '@/types/dir-entry';
 import { olvidarTodo, responder } from './dobles';
+
+// Sin desmontar, lo montado sigue oyendo los eventos del tema y falsea los
+// conteos de las pruebas que corren después en el mismo proceso. No va
+// `enableAutoUnmount`: sólo puede llamarse una vez y ya lo hace otro archivo.
+const montadas: ReturnType<typeof vtuMount>[] = [];
+const mount = ((...args: Parameters<typeof vtuMount>) => {
+	const vista = vtuMount(...args);
+	montadas.push(vista);
+	return vista;
+}) as typeof vtuMount;
+
+afterEach(() => {
+	for (const vista of montadas.splice(0)) vista.unmount();
+});
 
 function entry(partial: Partial<DirEntry> = {}): DirEntry {
 	return {
@@ -200,15 +215,10 @@ describe('ContentInformationHeadComponent', () => {
 
 describe('ContentInformationContentProperies', () => {
 	test('sin selectedEntry muestra t.noData', async () => {
-		const vista = mount(
-			await import('@/components/content/ContentInformationContentProperies.vue').then(
-				(m) => m.default
-			),
-			{
-				props: { selectedEntry: null },
-				global: { plugins: [createPinia()] },
-			}
-		);
+		const vista = mount(ContentInformationContentProperies, {
+			props: { selectedEntry: null },
+			global: { plugins: [createPinia()] },
+		});
 		await nextTick();
 
 		expect(vista.text()).toContain('noData');
@@ -223,15 +233,10 @@ describe('ContentInformationContentProperies', () => {
 			mime: 'text/plain',
 			modified_time: Date.now(),
 		});
-		const vista = mount(
-			await import('@/components/content/ContentInformationContentProperies.vue').then(
-				(m) => m.default
-			),
-			{
-				props: { selectedEntry: ent },
-				global: { plugins: [createPinia()] },
-			}
-		);
+		const vista = mount(ContentInformationContentProperies, {
+			props: { selectedEntry: ent },
+			global: { plugins: [createPinia()] },
+		});
 		await nextTick();
 
 		expect(vista.text()).toContain('test.txt');
@@ -246,15 +251,10 @@ describe('ContentInformationContentProperies', () => {
 			is_dir: true,
 			is_file: false,
 		});
-		const vista = mount(
-			await import('@/components/content/ContentInformationContentProperies.vue').then(
-				(m) => m.default
-			),
-			{
-				props: { selectedEntry: dirEntry },
-				global: { plugins: [createPinia()] },
-			}
-		);
+		const vista = mount(ContentInformationContentProperies, {
+			props: { selectedEntry: dirEntry },
+			global: { plugins: [createPinia()] },
+		});
 		await nextTick();
 
 		const btn = vista.find('button');

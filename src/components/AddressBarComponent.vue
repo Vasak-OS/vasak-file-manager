@@ -256,7 +256,7 @@ function handlePathSelect(path: string) {
 	}
 }
 
-function handleKeydown(event: KeyboardEvent) {
+async function handleKeydown(event: KeyboardEvent) {
 	if (event.key === 'Enter') {
 		event.preventDefault();
 
@@ -276,7 +276,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 		if (autocompleteList.value.length > 0) {
 			selectedIndex.value = (selectedIndex.value + 1) % autocompleteList.value.length;
-			scrollSelectedIntoView();
+			await scrollSelectedIntoView();
 		}
 	} else if (event.key === 'ArrowUp') {
 		event.preventDefault();
@@ -284,7 +284,7 @@ function handleKeydown(event: KeyboardEvent) {
 		if (autocompleteList.value.length > 0) {
 			selectedIndex.value =
 				selectedIndex.value <= 0 ? autocompleteList.value.length - 1 : selectedIndex.value - 1;
-			scrollSelectedIntoView();
+			await scrollSelectedIntoView();
 		}
 	} else if (event.key === 'Tab') {
 		event.preventDefault();
@@ -301,12 +301,11 @@ function handleKeydown(event: KeyboardEvent) {
 			if (autocompleteList.value[selectedIndex.value]) {
 				pathQuery.value = autocompleteList.value[selectedIndex.value];
 			}
-
-			scrollSelectedIntoView();
 		}
 
 		// Keep focus on input
 		pathInputRef.value?.focus();
+		if (autocompleteList.value.length > 0) await scrollSelectedIntoView();
 	}
 }
 

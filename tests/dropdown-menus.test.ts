@@ -60,12 +60,7 @@ function theMenu(): HTMLElement | null {
 }
 
 function openTheMenu() {
-	// El trigger es el ActionButton con icono "redeyes-symbolic"
-	const trigger =
-		document.querySelector<HTMLElement>('button:has(> svg[data-icon="redeyes-symbolic"])') ??
-		document.querySelector<HTMLElement>('button:has(> span > svg[data-icon="redeyes-symbolic"])') ??
-		document.querySelector<HTMLElement>('button[title="Mostrar elementos"]') ??
-		document.querySelector<HTMLElement>('[aria-haspopup="dialog"]');
+	const trigger = document.querySelector<HTMLElement>('[aria-haspopup="menu"]');
 	trigger?.click();
 }
 
@@ -119,24 +114,15 @@ describe('el menú del portapapeles', () => {
 	test('el trigger dice que abre un menú', async () => {
 		await mountClipboardBar('copy', '/otro');
 
-		// El trigger es el ActionButton con icono "redeyes-symbolic"
-		const trigger = document.querySelector<HTMLElement>(
-			'button:has(> svg[data-icon="redeyes-symbolic"]), button:has(> span > svg[data-icon="redeyes-symbolic"]), button[title="Mostrar elementos"]'
-		);
+		const trigger = document.querySelector('[aria-haspopup="menu"]');
 		// Sobre el botón, no sobre un envoltorio: es lo que recibe el foco y
 		// por lo tanto lo único que se anuncia.
 		expect(trigger?.tagName).toBe('BUTTON');
-		// El popover no usa aria-expanded en el trigger (lo maneja internamente)
-		// pero verificamos que existe
-		expect(trigger).not.toBeNull();
+		expect(trigger?.getAttribute('aria-expanded')).toBe('false');
 
 		openTheMenu();
 		await nextTick();
-		await nextTick();
-
-		// El menú debe estar abierto
-		const menu = theMenu();
-		expect(menu).not.toBeNull();
+		expect(trigger?.getAttribute('aria-expanded')).toBe('true');
 	});
 
 	test('«paste» apagado ya no pega', async () => {
