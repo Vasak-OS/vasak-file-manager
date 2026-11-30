@@ -91,10 +91,9 @@ const addressParts = computed(() => {
 
 watch(
 	() => props.currentPath,
-	() => {
-		nextTick(() => {
-			scrollBreadcrumbsToEnd();
-		});
+	async () => {
+		await nextTick();
+		scrollBreadcrumbsToEnd();
 	}
 );
 
@@ -149,22 +148,21 @@ async function openSeparatorMenu(index: number) {
 	openSeparatorIndex.value = index;
 }
 
-function scrollSelectedIntoView() {
-	nextTick(() => {
-		try {
-			const selectedElement = document.querySelector('.address-bar__suggestion--selected');
+async function scrollSelectedIntoView() {
+	await nextTick();
+	try {
+		const selectedElement = document.querySelector('.address-bar__suggestion--selected');
 
-			if (selectedElement?.parentElement) {
-				selectedElement.scrollIntoView({
-					block: 'nearest',
-					behavior: 'smooth',
-				});
-			}
-		} catch (error) {
-			// Silently ignore DOM manipulation errors during scroll
-			console.debug('Scroll error:', error);
+		if (selectedElement?.parentElement) {
+			selectedElement.scrollIntoView({
+				block: 'nearest',
+				behavior: 'smooth',
+			});
 		}
-	});
+	} catch (error) {
+		// Silently ignore DOM manipulation errors during scroll
+		console.debug('Scroll error:', error);
+	}
 }
 
 function handleBreadcrumbsWheel(event: WheelEvent) {
@@ -258,7 +256,7 @@ function handlePathSelect(path: string) {
 	}
 }
 
-function handleKeydown(event: KeyboardEvent) {
+async function handleKeydown(event: KeyboardEvent) {
 	if (event.key === 'Enter') {
 		event.preventDefault();
 
@@ -278,7 +276,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 		if (autocompleteList.value.length > 0) {
 			selectedIndex.value = (selectedIndex.value + 1) % autocompleteList.value.length;
-			scrollSelectedIntoView();
+			await scrollSelectedIntoView();
 		}
 	} else if (event.key === 'ArrowUp') {
 		event.preventDefault();
@@ -286,7 +284,7 @@ function handleKeydown(event: KeyboardEvent) {
 		if (autocompleteList.value.length > 0) {
 			selectedIndex.value =
 				selectedIndex.value <= 0 ? autocompleteList.value.length - 1 : selectedIndex.value - 1;
-			scrollSelectedIntoView();
+			await scrollSelectedIntoView();
 		}
 	} else if (event.key === 'Tab') {
 		event.preventDefault();
@@ -303,12 +301,11 @@ function handleKeydown(event: KeyboardEvent) {
 			if (autocompleteList.value[selectedIndex.value]) {
 				pathQuery.value = autocompleteList.value[selectedIndex.value];
 			}
-
-			scrollSelectedIntoView();
 		}
 
 		// Keep focus on input
 		pathInputRef.value?.focus();
+		if (autocompleteList.value.length > 0) await scrollSelectedIntoView();
 	}
 }
 
@@ -351,10 +348,9 @@ function handleGlobalKeydown(event: KeyboardEvent) {
 }
 
 onMounted(async () => {
-	nextTick(() => {
-		scrollBreadcrumbsToEnd();
-	});
 	window.addEventListener('keydown', handleGlobalKeydown);
+	await nextTick();
+	scrollBreadcrumbsToEnd();
 });
 
 onUnmounted(() => {
