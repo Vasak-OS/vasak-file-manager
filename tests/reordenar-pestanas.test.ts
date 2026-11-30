@@ -44,15 +44,24 @@ async function montarLaBarra(grupos: Tab[][]) {
 		global: { plugins: [pinia] },
 	});
 	await nextTick();
+	montadas.push(vista);
 	return { vista, store };
 }
+
+const montadas: ReturnType<typeof mount>[] = [];
 
 beforeEach(() => {
 	olvidarTodo();
 });
 
 afterEach(() => {
-	// Limpieza manual en lugar de enableAutoUnmount (sólo se puede llamar una vez por proceso)
+	// Limpieza manual en lugar de enableAutoUnmount (sólo se puede llamar una vez
+	// por proceso). Sin desmontar, la barra queda en el `body` y sus menús
+	// (`aria-haspopup="menu"`) se cuelan en las pruebas de los archivos que
+	// corren después, según el orden en que el sistema de archivos los liste.
+	for (const vista of montadas.splice(0)) {
+		if (vista.element?.isConnected) vista.unmount();
+	}
 });
 
 describe('al reordenar pestañas', () => {
