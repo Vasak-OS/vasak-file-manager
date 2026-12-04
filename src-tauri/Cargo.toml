@@ -1,6 +1,6 @@
 [package]
 name = "vasak-file-manager"
-version = "0.49.7"
+version = "0.49.8"
 description = "A Vasak Application (template)"
 authors = ["Vasak Group", "Joaquin (Pato) Decima"]
 edition = "2021"
