@@ -116,10 +116,34 @@ impl Elevation {
     }
 }
 
+/// `cp`/`touch` como root siguen un symlink en el destino y escriben a través, hacia
+/// su objetivo, fuera del directorio elegido (CWE-59). La ruta sin privilegios ya se
+/// protege con `symlink_metadata`/`create_new`, pero estos comandos elevados llegan
+/// a un destino que un tercero no-root podría haber ocupado con un enlace (p. ej. un
+/// directorio de grupo escribible).
+///
+/// Dos banderas, juntas, hacen que el destino **no** se siga: `--remove-destination`
+/// desvincula lo que ocupa el nombre —un symlink a archivo o colgante— antes de abrir,
+/// y `-T` (`--no-target-directory`) trata el destino como el archivo/carpeta en sí, no
+/// como un directorio donde entrar: sin `-T`, un symlink→directorio se resolvería y se
+/// copiaría *adentro* del objetivo (el escape seguiría abierto). Un destino real que se
+/// reemplaza se borra igual que antes, y en `copy_dir_contents_with_pkexec` el merge
+/// sobre un dir real existente sigue funcionando (sólo pisa los archivos que toca).
+///
+/// Queda una carrera residual (BAJA): `cp` hace `unlink()`→`open()` sin `O_NOFOLLOW`,
+/// así que un tercero con escritura en el directorio podría replantar el enlace entre
+/// medio. No es alcanzable en el caso normal —se eleva porque el directorio es de root,
+/// donde ese tercero no escribe—; cerrarla del todo pediría `openat(O_NOFOLLOW)`, que
+/// `cp` no expresa.
+const REMOVE_DEST: &str = "--remove-destination";
+const NO_TARGET_DIR: &str = "-T";
+
 pub fn copy_with_pkexec(src: &Path, dest: &Path) -> Result<(), String> {
     run_with_pkexec(&[
         "cp",
         "-r",
+        NO_TARGET_DIR,
+        REMOVE_DEST,
         "--",
         &src.to_string_lossy(),
         &dest.to_string_lossy(),
@@ -129,7 +153,7 @@ pub fn copy_with_pkexec(src: &Path, dest: &Path) -> Result<(), String> {
 /// `$1` el origen, `$2` el destino. Si `cp` falla, se borra el destino a medias
 /// y se propaga el fallo. En una sola línea, que es como queda en el registro.
 const COPY_FILE_OR_CLEANUP: &str =
-    "src=$1; dest=$2; cp -- \"$src\" \"$dest\" || { rm -f -- \"$dest\"; exit 1; }";
+    "src=$1; dest=$2; cp -T --remove-destination -- \"$src\" \"$dest\" || { rm -f -- \"$dest\"; exit 1; }";
 
 /// La copia elevada de **un archivo** a un destino que esta llamada crea (el
 /// submenú «Nuevo documento» cae acá cuando falta permiso). A diferencia de
@@ -158,6 +182,7 @@ pub fn copy_dir_contents_with_pkexec(src: &Path, dest: &Path) -> Result<(), Stri
         "cp",
         "-r",
         "-T",
+        REMOVE_DEST,
         "--",
         &src.to_string_lossy(),
         &dest.to_string_lossy(),
@@ -172,7 +197,7 @@ pub fn copy_into_with_pkexec(sources: &[&Path], dest_dir: &Path) -> Result<(), S
         .iter()
         .map(|s| s.to_string_lossy().into_owned())
         .collect();
-    let mut args = vec!["cp", "-r", "-t", dest_dir.as_str(), "--"];
+    let mut args = vec!["cp", "-r", "-t", dest_dir.as_str(), REMOVE_DEST, "--"];
     args.extend(sources.iter().map(String::as_str));
     run_with_pkexec(&args)
 }
@@ -247,7 +272,18 @@ pub fn create_dir_with_pkexec(path: &Path) -> Result<(), String> {
 }
 
 pub fn create_file_with_pkexec(path: &Path) -> Result<(), String> {
-    run_with_pkexec(&["touch", "--", &path.to_string_lossy()])
+    // `touch` sigue un symlink en `path` y crea/toca su objetivo, fuera del
+    // directorio elegido (CWE-59). `cp --remove-destination -- /dev/null` desvincula
+    // lo que ocupa el nombre y deja un archivo vacío real en su lugar, sin seguir el
+    // enlace (igual que el `create_new`/O_EXCL de la ruta sin privilegios).
+    run_with_pkexec(&[
+        "cp",
+        NO_TARGET_DIR,
+        REMOVE_DEST,
+        "--",
+        "/dev/null",
+        &path.to_string_lossy(),
+    ])
 }
 
 pub fn rename_with_pkexec(src: &Path, dest: &Path) -> Result<(), String> {
@@ -518,7 +554,7 @@ mod tests {
         // «-» no se toma por opción.
         assert_eq!(
             testing::invocations(&log),
-            vec!["cp -r -t /d -- /o/a b.txt /o/carpeta".to_string()]
+            vec!["cp -r -t /d --remove-destination -- /o/a b.txt /o/carpeta".to_string()]
         );
         testing::cleanup(&dir);
     }
@@ -532,7 +568,7 @@ mod tests {
 
         assert_eq!(
             testing::invocations(&log),
-            vec!["cp -r -T -- /o/c /d/c".to_string()]
+            vec!["cp -r -T --remove-destination -- /o/c /d/c".to_string()]
         );
         testing::cleanup(&dir);
     }
@@ -592,6 +628,151 @@ mod tests {
 
         assert!(copy_with_pkexec(&src, &dest).is_err());
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "ya existia");
+        testing::cleanup(&dir);
+    }
+
+    /// Un destino que es un symlink a un «testigo» fuera de la carpeta: la copia
+    /// elevada no debe escribir a través del enlace (CWE-59).
+    fn destino_enlazado_a_testigo(dir: &Path) -> (PathBuf, PathBuf) {
+        let testigo = dir.join("testigo-afuera.txt");
+        std::fs::write(&testigo, "original del testigo").unwrap();
+        let dest = dir.join("destino.txt");
+        std::os::unix::fs::symlink(&testigo, &dest).unwrap();
+        (testigo, dest)
+    }
+
+    #[test]
+    fn copiar_sobre_un_symlink_no_escribe_en_su_objetivo() {
+        let dir = testing::scratch("copia-symlink");
+        install_passthrough(&dir);
+        let (testigo, dest) = destino_enlazado_a_testigo(&dir);
+        let src = dir.join("origen.txt");
+        std::fs::write(&src, "contenido del origen").unwrap();
+
+        assert_eq!(copy_with_pkexec(&src, &dest), Ok(()));
+        assert_eq!(
+            std::fs::read_to_string(&testigo).unwrap(),
+            "original del testigo"
+        );
+        assert!(!std::fs::symlink_metadata(&dest).unwrap().is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&dest).unwrap(),
+            "contenido del origen"
+        );
+        testing::cleanup(&dir);
+    }
+
+    #[test]
+    fn copiar_adentro_sobre_un_symlink_no_escribe_en_su_objetivo() {
+        let dir = testing::scratch("copia-adentro-symlink");
+        install_passthrough(&dir);
+        let (testigo, dest) = destino_enlazado_a_testigo(&dir);
+        let origenes = dir.join("origenes");
+        std::fs::create_dir(&origenes).unwrap();
+        std::fs::write(origenes.join("destino.txt"), "contenido del origen").unwrap();
+
+        assert_eq!(
+            copy_into_with_pkexec(&[&origenes.join("destino.txt")], &dir),
+            Ok(())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&testigo).unwrap(),
+            "original del testigo"
+        );
+        assert!(!std::fs::symlink_metadata(&dest).unwrap().is_symlink());
+        testing::cleanup(&dir);
+    }
+
+    #[test]
+    fn la_copia_con_limpieza_sobre_un_symlink_no_escribe_en_su_objetivo() {
+        let dir = testing::scratch("copia-limpieza-symlink");
+        install_passthrough(&dir);
+        let (testigo, dest) = destino_enlazado_a_testigo(&dir);
+        let src = dir.join("origen.txt");
+        std::fs::write(&src, "contenido del origen").unwrap();
+
+        assert_eq!(copy_file_with_pkexec_cleanup(&src, &dest), Ok(()));
+        assert_eq!(
+            std::fs::read_to_string(&testigo).unwrap(),
+            "original del testigo"
+        );
+        assert!(!std::fs::symlink_metadata(&dest).unwrap().is_symlink());
+        testing::cleanup(&dir);
+    }
+
+    #[test]
+    fn crear_un_archivo_sobre_un_symlink_colgante_no_crea_su_objetivo() {
+        let dir = testing::scratch("crear-symlink-colgante");
+        install_passthrough(&dir);
+        let testigo = dir.join("testigo-afuera.txt");
+        let dest = dir.join("nuevo.txt");
+        std::os::unix::fs::symlink(&testigo, &dest).unwrap();
+
+        assert_eq!(create_file_with_pkexec(&dest), Ok(()));
+        assert!(!testigo.exists(), "no debía crearse el objetivo del enlace");
+        assert!(!std::fs::symlink_metadata(&dest).unwrap().is_symlink());
+        assert_eq!(std::fs::metadata(&dest).unwrap().len(), 0);
+        testing::cleanup(&dir);
+    }
+
+    /// Un destino que es un symlink a un directorio real «externo»: sin `-T`, `cp`
+    /// lo resuelve y crea el archivo *adentro* del directorio de afuera (CWE-59).
+    fn destino_enlazado_a_directorio_externo(dir: &Path) -> (PathBuf, PathBuf) {
+        let externo = dir.join("directorio-externo");
+        std::fs::create_dir(&externo).unwrap();
+        let dest = dir.join("destino.txt");
+        std::os::unix::fs::symlink(&externo, &dest).unwrap();
+        (externo, dest)
+    }
+
+    fn assert_enlace_reemplazado_sin_escape(externo: &Path, dest: &Path) {
+        assert_eq!(
+            std::fs::read_dir(externo).unwrap().count(),
+            0,
+            "no debía aparecer nada dentro del directorio externo"
+        );
+        assert!(std::fs::symlink_metadata(dest).unwrap().is_file());
+    }
+
+    #[test]
+    fn copiar_sobre_un_symlink_a_directorio_no_escapa_al_directorio() {
+        let dir = testing::scratch("copia-symlink-dir");
+        install_passthrough(&dir);
+        let (externo, dest) = destino_enlazado_a_directorio_externo(&dir);
+        let src = dir.join("origen.txt");
+        std::fs::write(&src, "contenido del origen").unwrap();
+
+        assert_eq!(copy_with_pkexec(&src, &dest), Ok(()));
+        assert_enlace_reemplazado_sin_escape(&externo, &dest);
+        assert_eq!(
+            std::fs::read_to_string(&dest).unwrap(),
+            "contenido del origen"
+        );
+        testing::cleanup(&dir);
+    }
+
+    #[test]
+    fn la_copia_con_limpieza_sobre_un_symlink_a_directorio_no_escapa() {
+        let dir = testing::scratch("copia-limpieza-symlink-dir");
+        install_passthrough(&dir);
+        let (externo, dest) = destino_enlazado_a_directorio_externo(&dir);
+        let src = dir.join("origen.txt");
+        std::fs::write(&src, "contenido del origen").unwrap();
+
+        assert_eq!(copy_file_with_pkexec_cleanup(&src, &dest), Ok(()));
+        assert_enlace_reemplazado_sin_escape(&externo, &dest);
+        testing::cleanup(&dir);
+    }
+
+    #[test]
+    fn crear_un_archivo_sobre_un_symlink_a_directorio_no_escapa() {
+        let dir = testing::scratch("crear-symlink-dir");
+        install_passthrough(&dir);
+        let (externo, dest) = destino_enlazado_a_directorio_externo(&dir);
+
+        assert_eq!(create_file_with_pkexec(&dest), Ok(()));
+        assert_enlace_reemplazado_sin_escape(&externo, &dest);
+        assert_eq!(std::fs::metadata(&dest).unwrap().len(), 0);
         testing::cleanup(&dir);
     }
 }
