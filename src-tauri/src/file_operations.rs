@@ -182,7 +182,16 @@ pub(crate) fn copy_file_counting(
 ) -> Result<(), String> {
     let metadata = fs::metadata(source).map_err(|error| error.to_string())?;
     let mut reader = fs::File::open(source).map_err(|error| error.to_string())?;
-    let mut writer = fs::File::create(dest).map_err(|error| error.to_string())?;
+    // `create_new` (O_EXCL), igual que `create_item`: falla si el nombre ya está
+    // ocupado —incluido un symlink colgante, que `exists()` no ve—, así nunca se
+    // escribe a través de un enlace a una ruta fuera de la carpeta. El destino lo
+    // elige `plan_destination`/`copy_dir_recursive` con nombre libre; esto cierra
+    // además la carrera de que lo ocupen entre el chequeo y la escritura.
+    let mut writer = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+        .map_err(|error| error.to_string())?;
     let mut buffer = vec![0u8; 1024 * 1024];
 
     loop {
@@ -553,7 +562,12 @@ fn plan_destination(
     }
 
     let initial = destination.join(file_name);
-    let on_disk = initial.exists();
+    // `symlink_metadata` y no `exists()`: `exists()` sigue el enlace y da `false`
+    // para un symlink colgante, que entonces se tomaría como destino libre y se
+    // escribiría a través hacia su objetivo (fuera de la carpeta). Un enlace roto
+    // ocupa el nombre igual, así que es un conflicto (auto-rename/omitir/reemplazar),
+    // como ya hace `unique_destination_avoiding`.
+    let on_disk = fs::symlink_metadata(&initial).is_ok();
     let reserved = pending.iter().any(|item| item.dest_path == initial);
     if !on_disk && !reserved {
         return free(initial, false, 0);
@@ -4764,6 +4778,76 @@ mod tests {
 
         assert!(!result.success);
         assert!(!testigo.exists(), "la copia siguió el symlink hacia afuera");
+        cleanup(&dir);
+        cleanup(&afuera);
+    }
+
+    #[test]
+    fn copiar_un_archivo_sobre_un_symlink_colgante_no_escribe_afuera() {
+        let dir = scratch("copia-symlink-colgante");
+        let afuera = scratch("copia-symlink-colgante-afuera");
+        let testigo = afuera.join("testigo.txt");
+        let source = dir.join("origen.txt");
+        let dest = dir.join("destino.txt");
+        std::fs::write(&source, b"no debe filtrarse").unwrap();
+        std::os::unix::fs::symlink(&testigo, &dest).unwrap();
+
+        let result = copy_file_counting(&source, &dest, None, &mut |_| {});
+
+        assert!(
+            result.is_err(),
+            "la copia pisó el nombre ocupado por el enlace"
+        );
+        assert!(!testigo.exists(), "la copia siguió el symlink hacia afuera");
+        cleanup(&dir);
+        cleanup(&afuera);
+    }
+
+    #[test]
+    fn copiar_una_carpeta_con_un_symlink_colgante_en_el_destino_no_escribe_afuera() {
+        let dir = scratch("copia-dir-symlink-colgante");
+        let afuera = scratch("copia-dir-symlink-colgante-afuera");
+        let testigo = afuera.join("testigo.txt");
+        let source = dir.join("origen");
+        let dest = dir.join("destino");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(source.join("a.txt"), b"no debe filtrarse").unwrap();
+        std::os::unix::fs::symlink(&testigo, dest.join("a.txt")).unwrap();
+
+        let result = copy_dir_recursive(&source, &dest, None, &mut |_| {});
+
+        assert!(result.is_err());
+        assert!(!testigo.exists(), "la copia siguió el symlink hacia afuera");
+        cleanup(&dir);
+        cleanup(&afuera);
+    }
+
+    #[test]
+    fn un_symlink_colgante_con_el_nombre_del_destino_cuenta_como_conflicto() {
+        let dir = scratch("plan-symlink-colgante");
+        let afuera = scratch("plan-symlink-colgante-afuera");
+        let testigo = afuera.join("testigo.txt");
+        std::os::unix::fs::symlink(&testigo, dir.join("foto.png")).unwrap();
+        let mut pending = Vec::new();
+
+        let renamed = copy_path(plan_destination(
+            &dir,
+            "foto.png",
+            false,
+            &ConflictResolution::AutoRename,
+            &mut pending,
+        ));
+        let skipped = plan_destination(
+            &dir,
+            "foto.png",
+            false,
+            &ConflictResolution::Skip,
+            &mut pending,
+        );
+
+        assert_eq!(renamed, dir.join("foto (1).png"));
+        assert!(matches!(skipped, Destination::Skip));
         cleanup(&dir);
         cleanup(&afuera);
     }
