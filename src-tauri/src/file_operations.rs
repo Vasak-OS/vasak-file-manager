@@ -1171,7 +1171,13 @@ fn move_paths(
 
         let dest_path = destination.join(&file_name);
 
-        let final_dest_path = if dest_path.exists() {
+        // `symlink_metadata` y no `exists()`, igual que en `plan_destination`: un
+        // symlink colgante ocupa el nombre (exists() lo sigue y da false). Si no, en
+        // un move entre dispositivos la copia con `create_new` falla sobre el enlace
+        // en vez de resolver el conflicto, y AutoRename/Skip lo pisarían o lo
+        // renombrarían mal. Como conflicto, Replace borra el enlace, AutoRename elige
+        // otro nombre y Skip lo omite.
+        let final_dest_path = if fs::symlink_metadata(&dest_path).is_ok() {
             match resolution {
                 ConflictResolution::Skip => {
                     skipped_count += 1;
@@ -2467,6 +2473,45 @@ mod tests {
         assert_eq!(report.moved, 1);
         assert_eq!(invocations(&log), Vec::<String>::new());
         cleanup(&dir);
+    }
+
+    #[test]
+    fn mover_con_auto_rename_trata_un_symlink_colgante_del_destino_como_conflicto() {
+        // Un symlink colgante ocupa el nombre del destino: `exists()` lo seguía y lo
+        // veía libre, así que el move lo pisaba (y en un move entre dispositivos la
+        // copia con `create_new` fallaba en vez de resolver el conflicto). Con
+        // `symlink_metadata` es un conflicto: AutoRename deja el enlace donde está y
+        // mueve a otro nombre, sin escribir a través hacia afuera.
+        let dir = scratch("mover-symlink-colgante");
+        let afuera = scratch("mover-symlink-colgante-afuera");
+        let testigo = afuera.join("testigo.txt");
+        let destination = dir.join("destino-comun");
+        std::fs::create_dir_all(&destination).unwrap();
+        let source = dir.join("uno.txt");
+        std::fs::write(&source, b"1").unwrap();
+        std::os::unix::fs::symlink(&testigo, destination.join("uno.txt")).unwrap();
+
+        let report = run_move(
+            &[source.to_string_lossy().into_owned()],
+            &destination,
+            ConflictResolution::AutoRename,
+        );
+
+        assert_eq!((report.moved, report.failed, report.skipped), (1, 0, 0));
+        assert!(
+            std::fs::symlink_metadata(destination.join("uno.txt"))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "el move pisó el symlink en vez de tratarlo como conflicto"
+        );
+        assert_eq!(
+            std::fs::read(destination.join("uno (1).txt")).unwrap(),
+            b"1"
+        );
+        assert!(!testigo.exists(), "el move siguió el symlink hacia afuera");
+        cleanup(&dir);
+        cleanup(&afuera);
     }
 
     #[test]
