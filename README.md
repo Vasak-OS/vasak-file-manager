@@ -1,379 +1,196 @@
-# Vasak file manager
+<div align="center">
 
-Gestor de archivos de VasakOS, cuenta con multiples tabs, ventanas dividas, y muchas funcionalidades mas, diseñado para VasakOS
+# Vasak File Manager
 
----
+[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=Vasak-OS_vasak-file-manager&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=Vasak-OS_vasak-file-manager)
+[![Lines of Code](https://sonarcloud.io/api/project_badges/measure?project=Vasak-OS_vasak-file-manager&metric=ncloc)](https://sonarcloud.io/summary/new_code?id=Vasak-OS_vasak-file-manager)
+[![Bugs](https://sonarcloud.io/api/project_badges/measure?project=Vasak-OS_vasak-file-manager&metric=bugs)](https://sonarcloud.io/summary/new_code?id=Vasak-OS_vasak-file-manager)
+[![Maintainability Rating](https://sonarcloud.io/api/project_badges/measure?project=Vasak-OS_vasak-file-manager&metric=sqale_rating)](https://sonarcloud.io/summary/new_code?id=Vasak-OS_vasak-file-manager)
+[![Security Rating](https://sonarcloud.io/api/project_badges/measure?project=Vasak-OS_vasak-file-manager&metric=security_rating)](https://sonarcloud.io/summary/new_code?id=Vasak-OS_vasak-file-manager)
+[![Reliability Rating](https://sonarcloud.io/api/project_badges/measure?project=Vasak-OS_vasak-file-manager&metric=reliability_rating)](https://sonarcloud.io/summary/new_code?id=Vasak-OS_vasak-file-manager)
 
-## Tecnología
+Gestor de archivos de escritorio para VasakOS.
 
-[![Rust](https://img.shields.io/badge/Rust-1.82%2B-orange?style=flat&logo=rust)](https://www.rust-lang.org/) [![Tauri](https://img.shields.io/badge/Tauri-2.0-24283b?style=flat&logo=tauri)](https://tauri.app/) [![Vue](https://img.shields.io/badge/Vue-3.5-42b883?style=flat&logo=vue.js)](https://vuejs.org/) [![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178c6?style=flat&logo=typescript)](https://www.typescriptlang.org/)
+![VasakOS](https://img.shields.io/badge/VasakOS-Desktop-6A0DAD?style=flat-square)
+![Platform](https://img.shields.io/badge/platform-Linux-1793D1?style=flat-square&logo=linux&logoColor=white)
+![License](https://img.shields.io/badge/license-GPL--3.0-4CAF50?style=flat-square)
+![Release](https://img.shields.io/github/v/release/Vasak-OS/vasak-file-manager?style=flat-square&color=4CAF50)
 
-## Estado
+</div>
 
-[![CI](https://github.com/Vasak-OS/vasak-file-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/Vasak-OS/vasak-file-manager/actions/workflows/ci.yml)
-[![Versión](https://img.shields.io/github/v/release/Vasak-OS/vasak-file-manager?style=flat&label=Versi%C3%B3n)](https://github.com/Vasak-OS/vasak-file-manager/releases)
-[![Licencia](https://img.shields.io/github/license/Vasak-OS/vasak-file-manager?style=flat)](LICENSE)
-[![Cobertura](https://sonarcloud.io/api/project_badges/measure?project=Vasak-OS_vasak-file-manager&metric=coverage&style=flat)](https://sonarcloud.io/summary/new_code?id=Vasak-OS_vasak-file-manager)
-[![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=Vasak-OS_vasak-file-manager&metric=alert_status&style=flat)](https://sonarcloud.io/summary/new_code?id=Vasak-OS_vasak-file-manager)
-[![Tamaño repo](https://img.shields.io/github/repo-size/Vasak-OS/vasak-file-manager?style=flat)](https://github.com/Vasak-OS/vasak-file-manager)
+## Resumen
 
----
+Vasak File Manager es una aplicación de escritorio hecha con Tauri 2 y Vue 3 para explorar y administrar archivos en VasakOS.
 
-## Descripción
+Lo que hace hoy, según el código:
 
-Gestor de archivos de VasakOS, cuenta con multiples tabs, ventanas dividas, y muchas funcionalidades mas, diseñado para VasakOS
-
-**Para el usuario:** Gestor de archivos de VasakOS, cuenta con multiples tabs, ventanas dividas, y muchas funcionalidades mas, diseñado para VasakOS
-
-**Integración VasakOS:** Integra con el ecosistema VasakOS vía D-Bus y configuración compartida.
-
----
-
-## Arquitectura (diagramas)
-
-> Copia y pega la plantilla que necesites, descomenta y adapta.
-
-### Flujo de datos
-
-```mermaid
-graph TD
-    A[Entrada: Teclado / Ratón / D-Bus / Sistema] --> B[Procesamiento: Core Rust + Tauri Commands]
-    B --> C[Salida: UI actualizada / Acciones del sistema]
-    style A fill:#e1f5fe
-    style C fill:#e8f5e9
-```
-
-### Componentes internos
-
-```mermaid
-flowchart LR
-    subgraph App[Vasak file manager]
-        UI[Frontend Vue 3 + vue-libvasak]
-        Core[Core Rust: panel, overview, notifications, media]
-        IPC[Tauri Commands / Eventos]
-    end
-    UI --> IPC
-    IPC --> Core
-    Core --> DBus[(D-Bus / zbus)]
-    Core --> System[Systemd --user / D-Bus / Wayfire IPC / PipeWire]
-    style UI fill:#f3e5f5
-    style Core fill:#e3f2fd
-    style DBus fill:#fff3e0
-    style System fill:#fce4ec
-```
-
-### Integración en el sistema VasakOS
-
-```mermaid
-C4Context
-    title Vasak file manager en VasakOS
-    Person(usuario, "Usuario", "Persona que usa el sistema")
-    System_Boundary(c1, "VasakOS") {
-        System(app, "Vasak file manager", "Gestor de archivos de VasakOS, cuenta con multiples tabs, ventanas dividas, y mu")
-        System_Ext(settings, "vasak-settings", "Configuración central")
-        System_Ext(keyring, "vasak-keyring", "Secrets y claves")
-        System_Ext(accounts, "vasak-accounts", "Cuentas e identidad")
-        System_Ext(permissions, "vasak-permissions", "Permisos y portales")
-    }
-    System_Ext(systemd, "systemd --user", "Activación por socket D-Bus")
-    System_Ext(dbus, "D-Bus sesión", "Bus de mensajes")
-    System_Ext(wayland, "Wayland / Wayfire", "Compositor + plugins")
-    System_Ext(pipewire, "PipeWire", "Control de medios MPRIS")
-    Rel(usuario, app, "Usa")
-    Rel(app, settings, "Lee/escribe config")
-    Rel(app, keyring, "Guarda/lee secrets")
-    Rel(app, accounts, "Identidad de cuenta")
-    Rel(app, permissions, "Solicita permisos")
-    Rel(app, systemd, "Socket-activated via D-Bus")
-    Rel(app, dbus, "Expone interfaces D-Bus")
-    Rel(app, wayland, "Wayfire IPC: workspaces, ventanas")
-    Rel(app, pipewire, "MPRIS: metadatos y controles")
-```
-
----
+- Navega carpetas con pestañas, barra de ruta, historial atrás/adelante, ir al directorio superior e inicio.
+- Permite vista de lista o cuadrícula, orden por nombre/elementos/tamaño/modificado, escala de íconos y columnas configurables en la vista de lista.
+- Soporta vista dividida en dos paneles (horizontal o, en ventanas angostas, apilada), con tamaño ajustable.
+- Muestra una barra lateral con rutas del sistema, unidades/discos detectados y discos en la nube de las cuentas en línea (`vasak-accounts`/GVFS). Permite montar y desmontar unidades, montar recursos de red y cambiar la etiqueta de un volumen.
+- Crea archivos y carpetas, también desde plantillas de `~/Templates`, y renombra uno o varios elementos (renombrado por lote).
+- Copia, mueve, elimina (a papelera o definitivo según el caso), crea enlaces y deshace/rehace operaciones. Muestra conflictos y progreso de operaciones.
+- Comprime y descomprime archivos (`zip`, `tar`, `tar.gz`, `tar.xz`, `tar.bz2`, `tar.zst`, `7z`; extracción según las herramientas disponibles, incluido `rar` si está instalado `unrar`).
+- Ofrece búsqueda rápida en la carpeta actual y búsqueda global (consulta el índice que mantiene `vasak-prism`).
+- Abre archivos con la aplicación predeterminada o con «Abrir con», y puede abrir una terminal en la ruta actual.
+- Muestra vista previa/información del elemento y una vista rápida (Quick View) para imágenes, video, audio, PDF y texto.
+- Genera miniaturas para imágenes, videos, PDF y fuentes; calcula tamaños de carpetas y cantidad de elementos de forma diferida.
+- Soporta arrastrar y soltar interno y externo (plugin de Wayland), menú contextual del escritorio, atajos de teclado y papelera.
+- Expone `org.freedesktop.FileManager1` en D-Bus (`ShowFolders`, `ShowItems`, `ShowItemProperties`) y usa instancia única para abrir rutas en la ventana existente.
+- Carga traducciones desde `src-tauri/locales` (español e inglés) y toma el idioma inicial de `LC_ALL`/`LC_MESSAGES`/`LANG` (si no hay uno válido, usa español).
 
 ## Instalación
 
-### Arch Linux (repo oficial)
+### Desde el PKGBUILD (Arch Linux)
+
+La receta está en `Vasak-OS/PKGBUILDS` (`vasak-file-manager-git/PKGBUILD`):
 
 ```bash
-pacman -S vasak-vasak-file-manager
+git clone https://github.com/Vasak-OS/PKGBUILDS.git
+cd PKGBUILDS/vasak-file-manager-git
+makepkg -si
 ```
 
-### Debian / Ubuntu (.deb)
+Dependencias declaradas en la receta (resumen): GTK/WebKit (`gtk3`, `webkit2gtk-4.1`, `cairo`, `gdk-pixbuf2`, `glib2`, `libsoup3`), integración de escritorio (`dbus`, `desktop-file-utils`, `hicolor-icon-theme`, `shared-mime-info`, `xdg-utils`), cuentas y montaje (`vasak-accounts`, `gvfs-dnssd`, `udisks2`), multimedia/miniaturas (`gst-plugins-base/good/bad`, `gst-libav`) y herramientas de archivo (`7zip`, `zip`, `unzip`, `tar`, `cpio`, `libarchive`, `zstd`).
 
-```bash
-wget https://github.com/Vasak-OS/vasak-file-manager/releases/download/v{{VERSION}}/vasak-vasak-file-manager_{{VERSION}}_amd64.deb
-sudo apt install ./vasak-vasak-file-manager_{{VERSION}}_amd64.deb
-```
-
-### Desde fuente
-
-```bash
-git clone https://github.com/Vasak-OS/vasak-file-manager.git
-cd vasak-file-manager
-
-# Desarrollo (recarga en caliente frontend + backend)
-bun run dev
-
-# Build producción
-bun run build
-```
-
-### Flatpak / AppImage
-
-> *Placeholder: añadir cuando exista paquete Flatpak o AppImage oficial.*
-
----
-
-## Uso rápido
-
-```bash
-# Se lanza automáticamente al iniciar la sesión Wayfire (systemd --user)
-# Para lanzar manualmente:
-vasak-file-manager
-```
-
-### Atajos / flags principales
-
-| Acción | Comando / Tecla |\n|--------|-----------------|\n| Acción principal | `vasak-file-manager` |\n| Configuración | `vasak-file-manager --config` |\n| Ayuda | `vasak-file-manager --help` |
-
-> **Captura:** `assets/demo.gif` *(placeholder — sustituir por GIF real)*
-
----
-
-## Configuración
-
-### Archivo de configuración
-
-```
-~/.config/vasak/vasak-file-manager.toml
-```
-
-Ejemplo mínimo:
-
-```toml
-[panel]
-position = "top"
-height = 36
-autohide = false
-
-[overview]
-blur_background = true
-show_recent = true
-max_recent = 8
-
-[notifications]
-position = "right"
-width = 360
-max_visible = 10
-
-[media]
-show_artwork = true
-preferred_players = ["spotify", "firefox", "mpv"]
-```
-
-### Variables de entorno
-
-| Variable | Descripción | Por defecto |
-|----------|-------------|-------------|
-| `VASAK_DEBUG` | Activa logs de depuración en consola | `false` |
-| `VASAK_PROFILE` | Perfil de rendimiento: balanced, performance, power-save | `balanced` |
-
-### Integración con `tauri-plugin-config-manager`
-
-- Esquemas de color: respeta `--ui-primary`, `--ui-surface`, `--ui-focus`, `--ui-on-surface`, `--ui-border`\n- Tema de iconos: usa el tema del sistema (`vasakos-icon-theme`) vía `vicon` lookup\n- Radio de bordes: variable CSS `--ui-radius` del esquema activo (por defecto 12px)\n- Fuentes: `--ui-font-family`, `--ui-font-size-base` desde el esquema
-
----
+Opcionales (`optdepends`): `polkit-vasak-agent`, `unrar`, `ffmpeg`, `poppler`, `sshfs`, `fuse3`.
 
 ## Desarrollo
 
 ### Requisitos
 
-- **Rust:** `rustup` toolchain estable (`rust-toolchain.toml` fija la versión)
-- **Node / bun:** `bun` ≥ 1.1 (nunca npm/yarn/pnpm para apps Tauri)
-- **Sistema:** `pkg-config`, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libssl-dev`
-- *`libgtk-layer-shell-dev`, `wayland-protocols`, `wayfire-dev` para Wayland*
+- [Rust](https://rustup.rs/) (stable)
+- [Bun](https://bun.sh/)
+- Dependencias del sistema para compilar Tauri/WebKitGTK en Linux (como en CI): `libwebkit2gtk-4.1-dev`, `lld`, `build-essential`.
 
-### Dependencias de desarrollo
+Para ejecutar todas las pruebas de Rust también se usan herramientas que el código invoca (`libarchive-tools`/`bsdtar`, `zip`, `unzip`, `p7zip-full`, `zstd`, `cpio`, `poppler-utils`).
 
-#### Sistema (paquetes Arch / Debian / Fedora)
-
-`base-devel`, `pkgconf`, `libssl-dev`, `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`, `libpipewire-0.3-dev`, `libwireplumber-0.5-dev`, `libdbus-1-dev`, `libudev-dev`, `libxkbcommon-dev`, `libwayland-dev`, `meson`, `ninja`, `clang`, `lld`
-
-#### Rust
-
-`rustup` → `stable` + `rustfmt` + `clippy`
-
-#### Node
-
-**Solo `bun`** (nunca npm/yarn/pnpm para apps Tauri). `bun --version` ≥ 1.1
-
-#### Herramientas CLI
-
-`just` (command runner), `cargo-binstall` (opcional), `cargo-llvm-cov` (para cobertura)
-
-### Correr en desarrollo
+### Comandos
 
 ```bash
-# Frontend (Vite dev server + Tauri dev)
-bun run tauri dev
+# Instalar dependencias JS
+bun install --frozen-lockfile
 
-# Solo frontend (Vite)
+# Desarrollo (frontend + Tauri)
 bun run dev
 
-# Solo backend (cargo watch)
-cargo watch -x "run --bin vasak-file-manager`
-```
-
-### Compilar / Build de release
-
-```bash
-# Build completo (frontend + backend + bundle)
-bun run tauri build
-
-# Solo frontend (para testear bundle después)
+# Compilar frontend (vue-tsc + vite)
 bun run build
 
-# Solo backend Rust (binario optimizado)
-cargo build --release --locked
+# Vista previa del frontend
+bun run preview
 
-# Paquetes nativos
-# Arch: makepkg -sf en PKGBUILDS/vasak-file-manager/
-# Debian: cargo deb --no-build --target-dir src-tauri/target/release/debian
-```
-
-### Targets principales
-
-```bash
-# Desarrollo
-bun run dev
-
-# Build producción
-bun run build
-
-# Solo frontend
-bun run build:frontend
-
-# Solo backend Rust
-cargo build --release --locked
-
-# Lint + tipos (pre-commit / CI)
-bunx --bun biome check .\nbunx vue-tsc --noEmit\ncargo fmt --check
-```
-
-### Pruebas
-
-```bash
-# Suite completa JS (Vitest via bun:test)
+# Pruebas JS
 bun test
 
-# Suite completa Rust (crates en pruebas_rust del CI)
-cargo test -p vasak-file-manager-core -p vasak-file-manager-ui --locked
+# Lint (Biome)
+bun run lint
+bun run lint:fix
+bun run format
 
-# Integración (requiere Wayfire corriendo)
-cargo test -p vasak-file-manager-integration --locked -- --ignored
+# Tauri CLI
+bun run tauri -- <comando>
 ```
 
-### Convención de commits
+## Estructura
 
-[Conventional Commits](https://www.conventionalcommits.org/es/v1.0.0/):
-
+```text
+vasak-file-manager/
+├── src/                        # Frontend Vue 3
+│   ├── assets/                 # Estilos globales
+│   ├── components/             # UI del navegador, diálogos, sidebar, pestañas
+│   ├── composables/            # Lógica del navegador (selección, drag, teclado, menús)
+│   ├── constants/              # Constantes (extensiones, etc.)
+│   ├── layouts/                # Layout de ventana
+│   ├── stores/                 # Estado (Pinia): workspaces, ajustes, búsqueda, etc.
+│   ├── tools/                  # Utilidades
+│   ├── types/                  # Tipos
+│   ├── utils/                  # Utilidades (rutas, archivos, fechas)
+│   └── views/                  # Vistas (navegador, búsqueda global, papelera, ajustes)
+├── src-tauri/                  # Backend Tauri (crate `vasak-file-manager`)
+│   ├── src/
+│   │   ├── commands/           # Comandos Tauri (operaciones, webkit, volumen, launcher)
+│   │   ├── global_search/      # Lectura del índice de búsqueda global
+│   │   ├── open_with/          # Aplicaciones asociadas / abrir con
+│   │   ├── terminal/           # Apertura de terminal
+│   │   ├── compress.rs         # Compresión de archivos
+│   │   ├── extract.rs          # Extracción de archivos
+│   │   ├── dir_reader.rs       # Lectura de directorios y unidades
+│   │   ├── file_manager1.rs    # Interfaz D-Bus org.freedesktop.FileManager1
+│   │   ├── file_operations.rs  # Copiar/mover/borrar/enlaces
+│   │   ├── mount_watcher.rs    # Aviso de cambios de montajes
+│   │   ├── undo.rs             # Historial de deshacer/rehacer y papelera
+│   │   └── lib.rs              # Arranque y registro de plugins/comandos
+│   ├── locales/                # Traducciones (en.yml, es.yml)
+│   ├── icons/                  # Íconos de la app
+│   ├── capabilities/           # Capacidades Tauri
+│   └── tauri.conf.json         # Configuración de Tauri/bundle
+├── tests/                      # Pruebas JS (bun test)
+└── .github/workflows/ci.yml    # CI compartido de VasakOS
 ```
-<tipo>(<ámbito>): <descripción corta>
-
-[cuerpo opcional]
-
-[pie opcional: Closes #N]
-```
-
-Tipos habituales: `feat`, `fix`, `bugfix`, `docs`, `ci`, `chore`, `security`, `refactor`, `perf`, `test`.
-
-### Cómo abrir PR
-
-1. Rama desde `origin/main`:
-   ```bash
-   git worktree add -b feat/{{TEMA}} ~/wt/vasak-file-manager-{{TEMA}} origin/main
-   ```
-2. Prefijos de rama: `fix/`, `feat/`, `bugfix/`, `docs/`, `ci/`, `chore/`, `security/`
-3. Escribe el fix → **`qa` escribe las pruebas** (fallan sin el fix) → suite verde → abre PR
-4. Al abrir PR, **cuatro cosas obligatorias**:
-   - Asignado a `JoaquinDecima`
-   - Etiqueta `enhancement` o `bug` (+ `ci` / `dependencies` si aplica)
-   - Añadido al proyecto «VasakOS Roadmap»
-   - Status **In Progress**
-
----
-
-## Arquitectura (texto)
-
-### Crates / módulos principales
-
-| Crate / Módulo | Responsabilidad |\n|----------------|-----------------|\n| `vasak-file-manager-core` | Lógica compartida: estado, D-Bus, IPC |\n| `vasak-file-manager-ui` | Frontend Vue 3 + componentes vue-libvasak |\n| `vasak-file-manager-tauri` | Puente Tauri: commands, eventos, WebView |
-
-### Interfaces D-Bus / zbus expuestas
-
-| Interfaz | Métodos / Señales / Propiedades | Descripción |\n|----------|----------------------------------|-------------|\n| `org.vasak.Vasak-file-manager` | `GetState()`, `StateChanged(dict)`, `SetConfig(dict)` | Estado y control principal |\n| `org.vasak.Vasak-file-manager.Panel` | `SetPosition(string)`, `SetAutohide(bool)`, `Height(u32)` | Configuración panel en runtime |
-
-### Puntos de extensión
-
-- **Plugins:** Sistema de plugins modular
-- **Hooks:** Hooks de ciclo de vida
-- **API pública Rust:** API pública del crate principal
-
-### Features / Cargo features
-
-| Feature | Descripción | Default |\n|---------|-------------|---------|\n| `system-tray` | Bandeja del sistema + menú contextual | ✓ |\n| `notifications` | Integración libnotify / freedesktop | ✓ |\n| `updater` | Auto-actualización (tauri-plugin-updater) | |\n| `devtools` | DevTools en release (solo debug) | |\n| `experimental-wayland` | Protocolo Wayland inestable | |
-
-Y para apps Tauri+Vue: features del `tauri.conf.json` → `bundle` / `plugins` / `allowlist` (capabilities).
-
----
 
 ## Pruebas y calidad
 
-- **Cobertura objetivo:** ≥ 80 % del código nuevo (SonarCloud Quality Gate)
-- **Informes:** GitHub Actions → pestaña *SonarCloud Code Analysis* → enlace a SonarCloud
-- **Añadir pruebas:** ver `AGENTS.md` sección 9 (mapa de repos y comandos de prueba)
-- **Regla:** toda corrección lleva prueba escrita por `qa` que falla sin el fix
+```bash
+# Pruebas JS (como en CI)
+bun test
 
----
+# Lint
+bunx --bun biome check .
+
+# Tipos
+bunx vue-tsc --noEmit
+
+# Pruebas Rust (las que corre el CI)
+cd src-tauri && cargo fmt --check
+cd src-tauri && cargo test -p vasak-file-manager --locked
+```
+
+El CI (`.github/workflows/ci.yml`) usa el workflow compartido `Vasak-OS/.github/.github/workflows/app.yml` con `pruebas_rust: -p vasak-file-manager` y `bibliotecas_cortan: true`.
+
+## Configuración
+
+La aplicación no define un archivo de configuración propio con claves documentadas aquí. Usa `tauri-plugin-config-manager` para leer/aplicar la configuración del sistema (por ejemplo el tema) y `tauri-plugin-store` para estado de la aplicación (disposición, espacios de trabajo, ajustes). El idioma se toma del entorno (`LC_ALL`, `LC_MESSAGES`, `LANG`; si no hay uno válido, usa español).
 
 ## Contribuir
 
-- **Guía:** [`.github/CONTRIBUTING.md`](https://github.com/Vasak-OS/.github/blob/main/CONTRIBUTING.md)
-- **Plantillas de issue:** [`.github/ISSUE_TEMPLATE/`](https://github.com/Vasak-OS/.github/tree/main/ISSUE_TEMPLATE)
-- **Código de conducta:** [`CODE_OF_CONDUCT.md`](https://github.com/Vasak-OS/.github/blob/main/CODE_OF_CONDUCT.md)
-
----
+- [Guía de contribución](https://github.com/Vasak-OS/.github/blob/main/CONTRIBUTING.md)
+- [Plantillas de issues](https://github.com/Vasak-OS/.github/tree/main/.github/ISSUE_TEMPLATE)
+- [Seguridad](https://github.com/Vasak-OS/.github/blob/main/SECURITY.md)
+- [Avisos](https://github.com/Vasak-OS/.github/blob/main/AVISOS.md)
+- Reglas del taller: [AGENTS.md](https://github.com/Vasak-OS/workspace/blob/main/AGENTS.md)
 
 ## Contribuidores
 
-> **Actualizado automáticamente en CI** — muestra los avatares de quienes han aportado código a este repo.
+> Este bloque lo actualiza el CI; muestra quienes aportaron código a este repo.
 
 <div align="center">
-  <a href="https://github.com/JoaquinDecima" target="_blank"><img src="https://avatars.githubusercontent.com/u/11674229?v=4&s=40" width="40" height="40" alt="JoaquinDecima" style="border-radius: 50%; margin: 2px;" title="JoaquinDecima (389 contribuciones)"></a><a href="https://github.com/dependabot[bot]" target="_blank"><img src="https://avatars.githubusercontent.com/in/29110?v=4&s=40" width="40" height="40" alt="dependabot[bot]" style="border-radius: 50%; margin: 2px;" title="dependabot[bot] (4 contribuciones)"></a>
+  <a href="https://github.com/JoaquinDecima" target="_blank"><img src="https://avatars.githubusercontent.com/u/11674229?v=4&s=40" width="40" height="40" alt="JoaquinDecima" style="border-radius: 50%; margin: 2px;" title="JoaquinDecima (628 contribuciones)"></a><a href="https://github.com/dependabot[bot]" target="_blank"><img src="https://avatars.githubusercontent.com/in/29110?v=4&s=40" width="40" height="40" alt="dependabot[bot]" style="border-radius: 50%; margin: 2px;" title="dependabot[bot] (5 contribuciones)"></a><a href="https://github.com/ManuLosta" target="_blank"><img src="https://avatars.githubusercontent.com/u/66080281?v=4&s=40" width="40" height="40" alt="ManuLosta" style="border-radius: 50%; margin: 2px;" title="ManuLosta (1 contribuciones)"></a><a href="https://github.com/dubermar" target="_blank"><img src="https://avatars.githubusercontent.com/u/167681084?v=4&s=40" width="40" height="40" alt="dubermar" style="border-radius: 50%; margin: 2px;" title="dubermar (1 contribuciones)"></a>
 </div>
 
 [Ver todos los contribuidores](https://github.com/Vasak-OS/vasak-file-manager/graphs/contributors)
 
+## Donadores
+
+<div align="center">
+  <a href="https://github.com/sponsors/JoaquinDecima/sponsorships?tier_id=402280&preview=false" target="_blank">
+    <img src="https://img.shields.io/badge/Sponsor-$1-ff69b4?style=for-the-badge&logo=github-sponsors&logoColor=white" alt="Sponsor $1" />
+  </a>
+  <a href="https://github.com/sponsors/JoaquinDecima/sponsorships?tier_id=402281&preview=false" target="_blank">
+    <img src="https://img.shields.io/badge/Sponsor-$2-blue?style=for-the-badge&logo=github-sponsors&logoColor=white" alt="Sponsor $2" />
+  </a>
+  <a href="https://github.com/sponsors/JoaquinDecima/sponsorships?tier_id=402282&preview=false" target="_blank">
+    <img src="https://img.shields.io/badge/Sponsor-$5-green?style=for-the-badge&logo=github-sponsors&logoColor=white" alt="Sponsor $5" />
+  </a>
+  <a href="https://github.com/sponsors/JoaquinDecima/sponsorships?tier_id=402283&preview=false" target="_blank">
+    <img src="https://img.shields.io/badge/Sponsor-$10-orange?style=for-the-badge&logo=github-sponsors&logoColor=white" alt="Sponsor $10" />
+  </a>
+</div>
+
 ---
 
-## Donadores / Sponsors
+<div align="center">
 
-[![Sponsors](https://img.shields.io/github/sponsors/Vasak-OS?style=flat&label=Sponsors)](https://github.com/sponsors/Vasak-OS)
+Hecho con 💜 para VasakOS
 
-> **Backers:** *Actualizado automáticamente en CI desde GitHub Sponsors / OpenCollective / Polar.*
-
-[💖 Donar al proyecto](https://github.com/sponsors/Vasak-OS)
-
----
-
-## Licencia
-
-`GPL-3.0-or-later` (GNU GPLv3 o posterior) — Copyright © 2026 **Joaquin Decima / VasakOS / Vasak Group** y contribuidores.
-
-[Ver licencia completa](LICENSE)
-
-### Créditos
-
-Partes de este proyecto derivan de [Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) de Aleksey Hoffman, bajo GPLv3 o posterior. Los archivos derivados conservan su aviso de copyright original junto al nuestro, y parte de las traducciones (`src-tauri/locales/`) reutiliza sus cadenas.
+</div>
