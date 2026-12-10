@@ -1,7 +1,7 @@
 {
 	"name": "vasak-file-manager",
 	"private": true,
-	"version": "0.49.9",
+	"version": "0.49.10",
 	"type": "module",
 	"scripts": {
 		"dev": "bunx --bun vite",
@@ -16,12 +16,13 @@
 	"vasak": {
 		"bibliotecasAtrasadas": {
 			"typescript": "La 7 es el compilador nativo, y vue-tsc 3.3 no lo usa: subirla no cambia el typecheck de este repo y puede dejarlo sin compilador. Se saca cuando vue-tsc declare soporte de TypeScript 7.",
-			"vite": "La 8 es un salto mayor del andamiaje de compilación: lo que hay que verificar —que la ventana empaquetada abra y cargue igual— no lo dice ninguna prueba automática, así que va en su propio PR. Se saca cuando se pruebe la aplicación compilada con vite 8 dentro de la sesión."
+			"vite": "La 8 es un salto mayor del andamiaje de compilación: lo que hay que verificar —que la ventana empaquetada abra y cargue igual— no lo dice ninguna prueba automática, así que va en su propio PR. Se saca cuando se pruebe la aplicación compilada con vite 8 dentro de la sesión.",
+			"@tauri-apps/api y @tauri-apps/cli": "Fijados a la 2.12 (api ~2.12.5, cli ~2.12.6) porque el crate tauri no pasa de esa minor y el CLI corta tauri build si las versiones no coinciden. Se saca cuando los plugins y tauri-build sean compatibles con la minor siguiente."
 		}
 	},
 	"dependencies": {
 		"@tailwindcss/vite": "^4.3.5",
-		"@tauri-apps/api": "^2.13.0",
+		"@tauri-apps/api": "~2.12.5",
 		"@tauri-apps/plugin-dialog": "~2.8.4",
 		"@tauri-apps/plugin-log": "^2.10.2",
 		"@tauri-apps/plugin-opener": "~2.7.3",
@@ -46,7 +47,7 @@
 		"@biomejs/biome": "^2.6.10",
 		"@happy-dom/global-registrator": "^21.0.4",
 		"@tailwindcss/postcss": "^4.3.5",
-		"@tauri-apps/cli": "^2.13.0",
+		"@tauri-apps/cli": "~2.12.6",
 		"@types/lodash.clonedeep": "^4.5.9",
 		"@types/node": "^26.6.11",
 		"@vitejs/plugin-vue": "^6.1.1",
@@ -57,5 +58,8 @@
 		"typescript": "^5.9.3",
 		"vite": "^7.3.8",
 		"vue-tsc": "^3.4.1"
+	},
+	"overrides": {
+		"@tauri-apps/api": "~2.12.5"
 	}
 }
