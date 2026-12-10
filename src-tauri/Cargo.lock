@@ -5948,7 +5948,7 @@ dependencies = [
 
 [[package]]
 name = "vasak-file-manager"
-version = "0.49.9"
+version = "0.49.10"
 dependencies = [
  "ab_glyph",
  "base64 0.23.1",
