@@ -1,6 +1,6 @@
 [package]
 name = "vasak-file-manager"
-version = "0.49.10"
+version = "0.49.11"
 description = "A Vasak Application (template)"
 authors = ["Vasak Group", "Joaquin (Pato) Decima"]
 edition = "2021"
@@ -44,6 +44,8 @@ tauri-plugin-global-shortcut = "2"
 tauri-plugin-system-fonts = "2"
 sysinfo = { version = "0.39", features = ["linux-netdevs"] }
 trash = "5.2.5"
+# Directorio temporal privado (mkdtemp 0o700) para la salida de pdftoppm en `read_file`.
+tempfile = "3"
 png = "0.18"
 file_icon_provider = "1.0.0"
 # jpeg, webp, gif y bmp: los que decodifica `video_thumbnail` para las miniaturas de imagen.
