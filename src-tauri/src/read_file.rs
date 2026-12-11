@@ -31,6 +31,21 @@ pub fn read_text_file(path: String) -> Result<String, String> {
     })
 }
 
+/// Directorio temporal privado (0o700) para la salida de pdftoppm.
+///
+/// El modo 0o700 se fija explícitamente: `tempfile` crea el directorio con 0o777
+/// (menos el umask) por omisión —con umask 022 queda 0o755—, lo que dejaría a
+/// otros usuarios del temp compartido entrar y leer el PNG renderizado. Se aplica
+/// vía `DirBuilder::mode`, atómico en el mkdir, sin ventana de carrera.
+fn dir_temporal_privado() -> Result<tempfile::TempDir, String> {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .prefix("vsk-pdf-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .map_err(|e| format!("Failed to create temp dir: {e}"))
+}
+
 #[tauri::command]
 pub fn read_pdf_preview(path: String) -> Result<String, String> {
     let metadata = fs::metadata(&path).map_err(|e| format!("Failed to read file metadata: {e}"))?;
@@ -38,14 +53,11 @@ pub fn read_pdf_preview(path: String) -> Result<String, String> {
         return Err("Not a file".into());
     }
 
-    // Directorio privado 0o700 recién creado por llamada (mkdtemp): pdftoppm
-    // escribe su PNG adentro, así ningún otro usuario del temp compartido puede
-    // plantar un symlink sobre la salida ni leerla. Se borra solo al salir
-    // —incluido el camino de error— cuando se destruye `tmp_dir`.
-    let tmp_dir = tempfile::Builder::new()
-        .prefix("vsk-pdf-")
-        .tempdir()
-        .map_err(|e| format!("Failed to create temp dir: {e}"))?;
+    // Directorio privado recién creado por llamada: pdftoppm escribe su PNG
+    // adentro, así ningún otro usuario del temp compartido puede plantar un
+    // symlink sobre la salida ni leerla. Se borra solo al salir —incluido el
+    // camino de error— cuando se destruye `tmp_dir`.
+    let tmp_dir = dir_temporal_privado()?;
     let tmp_output = tmp_dir.path().join("page");
 
     let status = std::process::Command::new("pdftoppm")
@@ -113,5 +125,13 @@ trailer<</Root 1 0 R/Size 4>>\n%%EOF\n";
         );
         let b64 = resultado.expect("el PDF mínimo debería renderizarse");
         assert!(!b64.is_empty());
+    }
+
+    #[test]
+    fn el_directorio_temporal_de_la_vista_previa_es_privado_del_dueno() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = dir_temporal_privado().unwrap();
+        let modo = dir.path().metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(modo, 0o700, "modo {modo:o}: otros usuarios podrían entrar");
     }
 }
