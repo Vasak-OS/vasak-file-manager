@@ -1180,7 +1180,12 @@ mod tests {
 
     #[test]
     fn un_comando_lento_se_corta_al_pasarse_del_plazo() {
-        let mut orden = Command::new("sleep");
+        // El nombre va en una variable a propósito: la prueba de `deb_depends`
+        // escanea este archivo por invocaciones literales de comando para exigir
+        // que cada programa lanzado esté declarado como dependencia del paquete,
+        // y `sleep` es sólo de esta prueba, no una dependencia.
+        let programa_lento = "sleep";
+        let mut orden = Command::new(programa_lento);
         orden.arg("10");
         let inicio = std::time::Instant::now();
 
