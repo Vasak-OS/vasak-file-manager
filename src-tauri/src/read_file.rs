@@ -46,6 +46,25 @@ fn dir_temporal_privado() -> Result<tempfile::TempDir, String> {
         .map_err(|e| format!("Failed to create temp dir: {e}"))
 }
 
+/// Ruta de entrada en forma segura para pasarla como argumento a `pdftoppm`.
+///
+/// `pdftoppm` toma cualquier token que empiece con `-` como opción, así que un
+/// archivo cuyo nombre empieza con guion —p. ej. `-r`, `-mono.pdf`— pasado como
+/// ruta relativa se interpreta como una bandera (#209): no hay inyección de
+/// comando (no hay shell), pero la vista previa falla o se porta raro. Las rutas
+/// absolutas empiezan con `/` y nunca tienen ese problema; a las relativas se les
+/// antepone `./`, que deja el guion a salvo sin cambiar a qué archivo apuntan.
+fn arg_entrada_pdftoppm(path: &str) -> std::ffi::OsString {
+    use std::ffi::OsString;
+    if std::path::Path::new(path).is_absolute() {
+        OsString::from(path)
+    } else {
+        let mut arg = OsString::from("./");
+        arg.push(path);
+        arg
+    }
+}
+
 #[tauri::command]
 pub fn read_pdf_preview(path: String) -> Result<String, String> {
     let metadata = fs::metadata(&path).map_err(|e| format!("Failed to read file metadata: {e}"))?;
@@ -60,14 +79,17 @@ pub fn read_pdf_preview(path: String) -> Result<String, String> {
     let tmp_dir = dir_temporal_privado()?;
     let tmp_output = tmp_dir.path().join("page");
 
-    let status = std::process::Command::new("pdftoppm")
+    // Con plazo acotado (reusa `video_thumbnail::con_plazo`): un PDF patológico
+    // puede colgar `pdftoppm` indefinidamente, y con `Command::status()` —sin
+    // plazo— se congelaba la vista previa para siempre (#209).
+    let mut orden = std::process::Command::new("pdftoppm");
+    orden
         .args(["-f", "1", "-l", "1", "-png", "-scale-to", "800"])
-        .arg(&path)
-        .arg(&tmp_output)
-        .status()
-        .map_err(|e| format!("Failed to run pdftoppm: {e}"))?;
+        .arg(arg_entrada_pdftoppm(&path))
+        .arg(&tmp_output);
+    let salida = crate::video_thumbnail::con_plazo(orden)?;
 
-    if !status.success() {
+    if !salida.status.success() {
         return Err("pdftoppm failed to process the PDF".into());
     }
 
@@ -133,5 +155,53 @@ trailer<</Root 1 0 R/Size 4>>\n%%EOF\n";
         let dir = dir_temporal_privado().unwrap();
         let modo = dir.path().metadata().unwrap().permissions().mode() & 0o777;
         assert_eq!(modo, 0o700, "modo {modo:o}: otros usuarios podrían entrar");
+    }
+
+    #[test]
+    fn una_ruta_relativa_con_guion_inicial_no_se_pasa_como_opcion() {
+        let arg = arg_entrada_pdftoppm("-foo.pdf");
+        assert!(
+            !arg.to_string_lossy().starts_with('-'),
+            "{arg:?} empieza con guion: pdftoppm lo tomaría como opción"
+        );
+        assert_eq!(arg, std::ffi::OsString::from("./-foo.pdf"));
+    }
+
+    #[test]
+    fn una_ruta_absoluta_se_pasa_tal_cual() {
+        assert_eq!(
+            arg_entrada_pdftoppm("/abs/-foo.pdf"),
+            std::ffi::OsString::from("/abs/-foo.pdf")
+        );
+    }
+
+    /// Serializa las pruebas que cambian el directorio de trabajo del proceso.
+    static CWD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct RestauraCwd(std::path::PathBuf);
+    impl Drop for RestauraCwd {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn un_pdf_relativo_con_nombre_de_opcion_se_previsualiza() {
+        assert!(
+            std::process::Command::new("pdftoppm")
+                .arg("-v")
+                .output()
+                .is_ok(),
+            "pdftoppm no está instalado: no se puede probar read_pdf_preview"
+        );
+        let _cerrojo = CWD.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let _restaura = RestauraCwd(std::env::current_dir().unwrap());
+        std::env::set_current_dir(dir.path()).unwrap();
+        fs::write("-r", PDF_MINIMO).unwrap();
+
+        let b64 = read_pdf_preview("-r".into())
+            .expect("un PDF cuyo nombre empieza con guion debería renderizarse");
+        assert!(!b64.is_empty());
     }
 }
