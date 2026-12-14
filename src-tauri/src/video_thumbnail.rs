@@ -40,8 +40,21 @@ const LADO: u32 = 256;
 /// de miniaturas no arranca ninguna más.
 const PLAZO: Duration = Duration::from_secs(20);
 
-/// Corre un comando con plazo, matándolo si se pasa.
-fn con_plazo(mut orden: Command) -> Result<std::process::Output, String> {
+/// Corre un comando con el plazo por omisión (`PLAZO`), matándolo si se pasa.
+///
+/// Lo reusa también `read_file::read_pdf_preview` para acotar `pdftoppm`, que
+/// antes corría sin plazo (#209): un PDF patológico podía colgarlo —y con él la
+/// vista previa— para siempre.
+pub(crate) fn con_plazo(orden: Command) -> Result<std::process::Output, String> {
+    con_plazo_dur(orden, PLAZO)
+}
+
+/// Igual que `con_plazo`, con el plazo como parámetro. Separado para que las
+/// pruebas puedan ejercer el corte con un plazo corto en vez de esperar `PLAZO`.
+pub(crate) fn con_plazo_dur(
+    mut orden: Command,
+    plazo: Duration,
+) -> Result<std::process::Output, String> {
     // El nombre real del programa (ffmpeg, ffprobe o pdftoppm): el mensaje de
     // «no instalado» lo nombra en vez de suponer ffmpeg.
     let programa = orden.get_program().to_string_lossy().into_owned();
@@ -63,7 +76,7 @@ fn con_plazo(mut orden: Command) -> Result<std::process::Output, String> {
         match hijo.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) => {
-                if desde.elapsed() > PLAZO {
+                if desde.elapsed() > plazo {
                     let _ = hijo.kill();
                     // Sin `wait()` acá. En Linux `kill()` manda SIGKILL, pero un
                     // proceso en E/S no interrumpible no muere hasta que el
@@ -1163,5 +1176,22 @@ mod tests {
             .unwrap()
             .count();
         assert_eq!(pngs, 1);
+    }
+
+    #[test]
+    fn un_comando_lento_se_corta_al_pasarse_del_plazo() {
+        let mut orden = Command::new("sleep");
+        orden.arg("10");
+        let inicio = std::time::Instant::now();
+
+        let r = con_plazo_dur(orden, Duration::from_millis(100));
+
+        let err = r.expect_err("sleep 10 con plazo de 100 ms debería cortarse");
+        assert!(err.contains("tardó demasiado"), "mensaje: {err}");
+        assert!(
+            inicio.elapsed() < Duration::from_secs(2),
+            "el corte tardó {:?}",
+            inicio.elapsed()
+        );
     }
 }
