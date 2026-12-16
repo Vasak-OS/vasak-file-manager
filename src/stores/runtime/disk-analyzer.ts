@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// License: GNU GPLv3 or later. See the license file in the project root for more information.
+// Copyright © 2026 - present Joaquin Decima / VasakOS / Vasak Group. All rights reserved.
+
+import { invoke } from '@tauri-apps/api/core';
+import { defineStore } from 'pinia';
+import { computed, ref, shallowRef } from 'vue';
+import type { FileOperationResult } from '@/stores/runtime/file-operation-runner';
+import type { DirContents } from '@/types/dir-entry';
+import {
+	type DiskUsageDeps,
+	type DiskUsageNode,
+	loadChildren,
+	totalSize,
+} from '@/utils/disk-usage-tree';
+
+/** El resultado crudo de `get_dir_sizes_batch`, como lo serializa el backend. */
+interface DirSizeResult {
+	path: string;
+	size: number;
+	status: string;
+	file_count: number;
+	dir_count: number;
+	error: string | null;
+}
+
+/**
+ * El analizador de uso de disco como vista overlay, igual que la papelera: un
+ * `isOpen` que `NavigatorBar` dibuja con `v-show`. Guarda la carpeta raíz del
+ * análisis, la pila de carpetas en las que se fue entrando y los nodos del
+ * nivel actual, que el treemap acomoda. No recalcula tamaños: se apoya en
+ * `read_dir` y `get_dir_sizes_batch`, que comparten el caché del gestor.
+ */
+export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
+	const isOpen = ref(false);
+	const isLoading = ref(false);
+	/** La pila de carpetas: la primera es la raíz del análisis, la última la actual. */
+	const stack = ref<string[]>([]);
+	const nodes = shallowRef<DiskUsageNode[]>([]);
+	const error = ref<string | null>(null);
+
+	const currentPath = computed(() => stack.value[stack.value.length - 1] ?? null);
+	const rootPath = computed(() => stack.value[0] ?? null);
+	const canGoUp = computed(() => stack.value.length > 1);
+	const currentTotal = computed(() => totalSize(nodes.value));
+
+	/**
+	 * Las idas al backend. El tamaño de cada subcarpeta se toma por índice del
+	 * pedido y no por la clave del resultado: así una ruta normalizada distinta
+	 * (una barra final de más o de menos) no deja un tamaño sin aparear.
+	 */
+	const deps: DiskUsageDeps = {
+		listDir: async (path) => {
+			const contents = await invoke<DirContents>('read_dir', { path });
+			return contents.entries;
+		},
+		batchSizes: async (paths) => {
+			const results = await invoke<DirSizeResult[]>('get_dir_sizes_batch', {
+				paths,
+				timeoutMs: null,
+				useCache: true,
+			});
+			return new Map(paths.map((path, index) => [path, results[index]?.size ?? 0]));
+		},
+	};
+
+	/**
+	 * Un sello de secuencia para las cargas. `loadLevel` es asíncrono y no se
+	 * cancela, así que una carga vieja puede terminar después de una nueva —al
+	 * subir y volver a entrar rápido, o tras cerrar—. Sólo la última carga tiene
+	 * derecho a escribir el estado; las demás terminan en silencio.
+	 */
+	let loadSeq = 0;
+
+	async function loadLevel(path: string) {
+		const mine = ++loadSeq;
+		isLoading.value = true;
+		error.value = null;
+		try {
+			const result = await loadChildren(path, deps);
+			if (mine !== loadSeq) return;
+			nodes.value = result;
+		} catch (loadError) {
+			if (mine !== loadSeq) return;
+			nodes.value = [];
+			error.value = String(loadError);
+			console.error('No se pudo analizar la carpeta:', loadError);
+		} finally {
+			if (mine === loadSeq) isLoading.value = false;
+		}
+	}
+
+	/** Abre el analizador sobre `path` y lo deja como raíz del análisis. */
+	async function open(path: string) {
+		isOpen.value = true;
+		stack.value = [path];
+		await loadLevel(path);
+	}
+
+	function close() {
+		// Descarta cualquier carga en vuelo: su resultado no debe reponer nada.
+		loadSeq++;
+		isOpen.value = false;
+		isLoading.value = false;
+		stack.value = [];
+		nodes.value = [];
+		error.value = null;
+	}
+
+	/** Entra en una subcarpeta del nivel actual. */
+	async function enter(path: string) {
+		stack.value = [...stack.value, path];
+		await loadLevel(path);
+	}
+
+	/** Sube un nivel. No hace nada en la raíz del análisis. */
+	async function goUp() {
+		if (!canGoUp.value) return;
+		stack.value = stack.value.slice(0, -1);
+		await loadLevel(currentPath.value as string);
+	}
+
+	/** Salta a una carpeta cualquiera de la pila (migas de pan). */
+	async function goTo(index: number) {
+		if (index < 0 || index >= stack.value.length - 1) return;
+		stack.value = stack.value.slice(0, index + 1);
+		await loadLevel(currentPath.value as string);
+	}
+
+	/**
+	 * Vuelve a leer el nivel actual tras un borrado. Invalida el caché de la
+	 * carpeta, de sus subcarpetas y de todos los ancestros de la pila: lo que se
+	 * borró encoge también a las carpetas de arriba, así que las migas de pan no
+	 * deben seguir mostrando el tamaño viejo al subir.
+	 */
+	async function refresh() {
+		const path = currentPath.value;
+		if (!path) return;
+
+		const toInvalidate = [
+			...stack.value,
+			...nodes.value.filter((node) => node.isDir).map((node) => node.path),
+		];
+		try {
+			await invoke('invalidate_dir_size_cache', { paths: toInvalidate });
+		} catch (invalidateError) {
+			console.error('No se pudo invalidar el caché de tamaños:', invalidateError);
+		}
+
+		await loadLevel(path);
+	}
+
+	/**
+	 * Manda un elemento a la papelera y refresca el nivel. `allowElevation: false`
+	 * a propósito: el diálogo promete que se puede restaurar, así que no se cae a
+	 * un borrado definitivo con autenticación si la papelera falla —en ese caso
+	 * devuelve `false` y la vista avisa—. Devuelve si se borró.
+	 */
+	async function deleteToTrash(path: string): Promise<boolean> {
+		const result = await invoke<FileOperationResult>('delete_items', {
+			paths: [path],
+			useTrash: true,
+			allowElevation: false,
+		});
+
+		if (result.success) {
+			await refresh();
+		}
+
+		return result.success;
+	}
+
+	return {
+		isOpen,
+		isLoading,
+		stack,
+		nodes,
+		error,
+		currentPath,
+		rootPath,
+		canGoUp,
+		currentTotal,
+		open,
+		close,
+		enter,
+		goUp,
+		goTo,
+		refresh,
+		deleteToTrash,
+	};
+});

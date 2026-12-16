@@ -71,6 +71,11 @@ const CONTEXT_MENU_ITEMS: ContextMenuItemConfig[] = [
 		entryTypes: ['directory'],
 	},
 	{
+		action: 'analyze-folder',
+		selectionTypes: ['single'],
+		entryTypes: ['directory'],
+	},
+	{
 		action: 'toggle-favorite',
 		selectionTypes: ['single', 'multiple'],
 		entryTypes: ['file', 'directory'],

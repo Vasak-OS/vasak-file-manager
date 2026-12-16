@@ -15,6 +15,7 @@ import ResizablePanelGroup from '@/components/ui/ResizablePanelGroup.vue';
 import { useWindowColumns } from '@/composables/use-window-columns';
 import { useClipboardStore } from '@/stores/runtime/clipboard';
 import { useDirSizesStore } from '@/stores/runtime/dir-sizes';
+import { useDiskAnalyzerStore } from '@/stores/runtime/disk-analyzer';
 import { useDismissalLayerStore } from '@/stores/runtime/dismissal-layer';
 import { useGlobalSearchStore } from '@/stores/runtime/global-search';
 import { useNavigatorStore } from '@/stores/runtime/navigator';
@@ -28,6 +29,7 @@ import { useUserStatsStore } from '@/stores/storage/user-stats';
 import { useWorkspacesStore } from '@/stores/storage/workspaces';
 import type { DirEntry } from '@/types/dir-entry';
 import type { Layout } from '@/types/navigator';
+import DiskAnalyzerView from '@/views/DiskAnalyzerView.vue';
 import GlobalSearchView from '@/views/GlobalSearchView.vue';
 import SettingsView from '@/views/SettingsView.vue';
 import TrashView from '@/views/TrashView.vue';
@@ -68,6 +70,7 @@ const quickViewStore = useQuickViewStore();
 const shortcutsStore = useShortcutsStore();
 const userStatsStore = useUserStatsStore();
 const trashStore = useTrashStore();
+const diskAnalyzerStore = useDiskAnalyzerStore();
 const userSettingsStore = useUserSettingsStore();
 const isSelectByPatternOpen = ref(false);
 const terminalsStore = useTerminalsStore();
@@ -114,7 +117,11 @@ const panesDirection = computed(() => (isOneColumn.value ? 'vertical' : 'horizon
 // los marca `inert`: así el Tab desde el overlay no se cuela a los paneles
 // ocultos de abajo y los lectores de pantalla no los anuncian.
 const anyOverlayOpen = computed(
-	() => globalSearchStore.isOpen || trashStore.isOpen || userSettingsStore.isOpen
+	() =>
+		globalSearchStore.isOpen ||
+		trashStore.isOpen ||
+		diskAnalyzerStore.isOpen ||
+		userSettingsStore.isOpen
 );
 
 const currentActivePath = computed(() => {
@@ -744,6 +751,7 @@ onMounted(() => {
 					class="flex-1" @close="globalSearchStore.close()"
 					@open-entry="handleGlobalSearchOpenEntry" @update:selected-entries="handleSearchSelectionChange" />
 				<TrashView v-show="trashStore.isOpen" class="flex-1" @close="trashStore.close()" />
+				<DiskAnalyzerView v-show="diskAnalyzerStore.isOpen" class="flex-1" @close="diskAnalyzerStore.close()" />
 				<SettingsView v-show="userSettingsStore.isOpen" class="flex-1" @close="userSettingsStore.close()" />
 				<ResizablePanelGroup :direction="panesDirection" class="navigator-page__panes"
 					:inert="anyOverlayOpen">

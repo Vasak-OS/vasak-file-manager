@@ -64,6 +64,7 @@ export type ContextMenuAction =
 	| 'quick-view'
 	| 'share'
 	| 'open-in-new-tab'
+	| 'analyze-folder'
 	| 'toggle-favorite'
 	| 'edit-tags'
 	| 'copy-path'
@@ -73,14 +74,7 @@ export type ContextMenuAction =
 	| 'compress';
 
 export type ArchiveFormat =
-	| 'zip'
-	| 'tar.gz'
-	| 'tar.xz'
-	| 'tar.bz2'
-	| 'tar.zst'
-	| 'tar'
-	| 'cpio'
-	| '7z';
+	'zip' | 'tar.gz' | 'tar.xz' | 'tar.bz2' | 'tar.zst' | 'tar' | 'cpio' | '7z';
 
 export type SelectionType = 'single' | 'multiple';
 export type EntryType = 'file' | 'directory';

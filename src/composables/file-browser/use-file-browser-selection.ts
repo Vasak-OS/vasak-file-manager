@@ -14,6 +14,7 @@ import {
 	useClipboardStore,
 } from '@/stores/runtime/clipboard';
 import { useDirSizesStore } from '@/stores/runtime/dir-sizes';
+import { useDiskAnalyzerStore } from '@/stores/runtime/disk-analyzer';
 import {
 	runTrackedCompress,
 	runTrackedFileOperation,
@@ -70,6 +71,7 @@ export function useFileBrowserSelection(
 	const userStatsStore = useUserStatsStore();
 	const clipboardStore = useClipboardStore();
 	const dirSizesStore = useDirSizesStore();
+	const diskAnalyzerStore = useDiskAnalyzerStore();
 	const navigatorStore = useNavigatorStore();
 	const selectedEntries = ref<DirEntry[]>([]);
 	const lastSelectedEntry = ref<DirEntry | null>(null);
@@ -1112,6 +1114,12 @@ export function useFileBrowserSelection(
 			case 'open-in-new-tab':
 				if (entries.length > 0) {
 					void openEntriesInNewTabs(entries);
+				}
+
+				break;
+			case 'analyze-folder':
+				if (entries.length === 1 && entries[0].is_dir) {
+					void diskAnalyzerStore.open(entries[0].path);
 				}
 
 				break;

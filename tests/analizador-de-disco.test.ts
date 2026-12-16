@@ -1,0 +1,415 @@
+/**
+ * El store del analizador de disco (#194): la pila de carpetas, las cargas que
+ * se pisan, el refresco del caché y el borrado a la papelera.
+ *
+ * El backend se simula en el borde de `invoke`; el store es el de verdad.
+ */
+
+import { beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { createPinia, setActivePinia } from 'pinia';
+import { useDiskAnalyzerStore } from '@/stores/runtime/disk-analyzer';
+import { olvidarTodo, pedidos, responder } from './dobles';
+
+interface Entrada {
+	name: string;
+	path: string;
+	size: number;
+	is_dir: boolean;
+}
+
+const archivo = (dir: string, name: string, size: number): Entrada => ({
+	name,
+	path: `${dir}/${name}`,
+	size,
+	is_dir: false,
+});
+const carpeta = (dir: string, name: string): Entrada => ({
+	name,
+	path: `${dir}/${name}`,
+	size: 4096,
+	is_dir: true,
+});
+
+/** Un árbol: ruta de carpeta -> sus entradas. Los tamaños recursivos salen del mapa `recursivos`. */
+let arbol: Record<string, Entrada[]>;
+let recursivos: Record<string, number>;
+
+function prepararBackend() {
+	responder('read_dir', ({ path }: Record<string, unknown>) => ({
+		entries: arbol[path as string] ?? [],
+	}));
+	responder('get_dir_sizes_batch', ({ paths }: Record<string, unknown>) =>
+		(paths as string[]).map((path) => ({ path, size: recursivos[path] ?? 0 }))
+	);
+	responder('invalidate_dir_size_cache', () => undefined);
+}
+
+/** Una promesa que se resuelve a mano, para elegir el orden de llegada. */
+function diferida<T>() {
+	let resolver!: (valor: T) => void;
+	let rechazar!: (razon: unknown) => void;
+	const promesa = new Promise<T>((ok, mal) => {
+		resolver = ok;
+		rechazar = mal;
+	});
+	return { promesa, resolver, rechazar };
+}
+
+const vaciar = async () => {
+	for (let i = 0; i < 6; i++) await new Promise((sigue) => setTimeout(sigue, 0));
+};
+
+beforeEach(() => {
+	olvidarTodo();
+	setActivePinia(createPinia());
+	arbol = {
+		'/r': [archivo('/r', 'a.txt', 10), carpeta('/r', 'sub'), carpeta('/r', 'otra')],
+		'/r/sub': [archivo('/r/sub', 'b.bin', 500), carpeta('/r/sub', 'hondo')],
+		'/r/sub/hondo': [archivo('/r/sub/hondo', 'c.bin', 7)],
+		'/r/otra': [archivo('/r/otra', 'd.bin', 3)],
+	};
+	recursivos = { '/r/sub': 600, '/r/otra': 50, '/r/sub/hondo': 70 };
+	prepararBackend();
+});
+
+describe('analizador de disco: abrir y cerrar', () => {
+	test('abrir carga los nodos del nivel con los tamaños recursivos y deja la pila en la raíz', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+
+		expect(store.isOpen).toBe(true);
+		expect(store.isLoading).toBe(false);
+		expect(store.stack).toEqual(['/r']);
+		expect(store.currentPath).toBe('/r');
+		expect(store.rootPath).toBe('/r');
+		expect(store.nodes.map((n) => [n.name, n.size, n.isDir])).toEqual([
+			['sub', 600, true],
+			['otra', 50, true],
+			['a.txt', 10, false],
+		]);
+		expect(store.currentTotal).toBe(660);
+		expect(store.error).toBeNull();
+	});
+
+	test('cerrar deja todo en blanco', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		store.close();
+
+		expect(store.isOpen).toBe(false);
+		expect(store.stack).toEqual([]);
+		expect(store.nodes).toEqual([]);
+		expect(store.isLoading).toBe(false);
+		expect(store.error).toBeNull();
+		expect(store.currentPath).toBeNull();
+	});
+
+	test('cerrar con una carga en vuelo: al resolver no repone los nodos', async () => {
+		const lectura = diferida<{ entries: Entrada[] }>();
+		responder('read_dir', () => lectura.promesa);
+		const store = useDiskAnalyzerStore();
+
+		const carga = store.open('/r');
+		await vaciar();
+		expect(store.isLoading).toBe(true);
+
+		store.close();
+		lectura.resolver({ entries: arbol['/r'] });
+		await carga;
+		await vaciar();
+
+		expect(store.nodes).toEqual([]);
+		expect(store.stack).toEqual([]);
+		expect(store.isLoading).toBe(false);
+		expect(store.isOpen).toBe(false);
+	});
+});
+
+describe('analizador de disco: moverse por la pila', () => {
+	test('entrar agrega la carpeta a la pila y recarga sus nodos', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		await store.enter('/r/sub');
+
+		expect(store.stack).toEqual(['/r', '/r/sub']);
+		expect(store.canGoUp).toBe(true);
+		expect(store.nodes.map((n) => n.name)).toEqual(['b.bin', 'hondo']);
+		expect(pedidos('read_dir').map((p) => p.argumentos.path)).toEqual(['/r', '/r/sub']);
+	});
+
+	test('subir quita el último nivel y recarga el anterior', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		await store.enter('/r/sub');
+		await store.goUp();
+
+		expect(store.stack).toEqual(['/r']);
+		expect(store.canGoUp).toBe(false);
+		expect(store.nodes.map((n) => n.name)).toEqual(['sub', 'otra', 'a.txt']);
+	});
+
+	test('subir en la raíz no hace nada ni vuelve a leer', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		const lecturas = pedidos('read_dir').length;
+		await store.goUp();
+
+		expect(store.stack).toEqual(['/r']);
+		expect(pedidos('read_dir').length).toBe(lecturas);
+	});
+
+	test('ir a un nivel anterior recorta la pila hasta él y recarga', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		await store.enter('/r/sub');
+		await store.enter('/r/sub/hondo');
+		await store.goTo(1);
+
+		expect(store.stack).toEqual(['/r', '/r/sub']);
+		expect(store.currentPath).toBe('/r/sub');
+		expect(store.nodes.map((n) => n.name)).toEqual(['b.bin', 'hondo']);
+	});
+
+	test('ir a la raíz por índice 0 deja sólo la raíz', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		await store.enter('/r/sub');
+		await store.goTo(0);
+
+		expect(store.stack).toEqual(['/r']);
+	});
+
+	test('ir a un índice negativo no hace nada', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		await store.enter('/r/sub');
+		const lecturas = pedidos('read_dir').length;
+		await store.goTo(-1);
+
+		expect(store.stack).toEqual(['/r', '/r/sub']);
+		expect(pedidos('read_dir').length).toBe(lecturas);
+	});
+
+	test('ir al nivel actual (el último) no hace nada', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		await store.enter('/r/sub');
+		const lecturas = pedidos('read_dir').length;
+		await store.goTo(1);
+		await store.goTo(7);
+
+		expect(store.stack).toEqual(['/r', '/r/sub']);
+		expect(pedidos('read_dir').length).toBe(lecturas);
+	});
+});
+
+describe('analizador de disco: cargas que se pisan', () => {
+	test('una carga vieja que termina después de una nueva no pisa los nodos', async () => {
+		const lecturaA = diferida<{ entries: Entrada[] }>();
+		const lecturaB = diferida<{ entries: Entrada[] }>();
+		responder('read_dir', ({ path }: Record<string, unknown>) =>
+			path === '/a' ? lecturaA.promesa : lecturaB.promesa
+		);
+		const store = useDiskAnalyzerStore();
+
+		const cargaA = store.open('/a');
+		await vaciar();
+		const cargaB = store.open('/b');
+		await vaciar();
+
+		lecturaB.resolver({ entries: [archivo('/b', 'de-b', 5)] });
+		await cargaB;
+		expect(store.nodes.map((n) => n.name)).toEqual(['de-b']);
+		expect(store.isLoading).toBe(false);
+
+		lecturaA.resolver({ entries: [archivo('/a', 'de-a', 99)] });
+		await cargaA;
+		await vaciar();
+
+		expect(store.nodes.map((n) => n.name)).toEqual(['de-b']);
+		expect(store.isLoading).toBe(false);
+		expect(store.error).toBeNull();
+		expect(store.currentPath).toBe('/b');
+	});
+
+	test('mientras la nueva carga sigue en vuelo, la vieja que termina no apaga isLoading', async () => {
+		const lecturaA = diferida<{ entries: Entrada[] }>();
+		const lecturaB = diferida<{ entries: Entrada[] }>();
+		responder('read_dir', ({ path }: Record<string, unknown>) =>
+			path === '/a' ? lecturaA.promesa : lecturaB.promesa
+		);
+		const store = useDiskAnalyzerStore();
+
+		const cargaA = store.open('/a');
+		await vaciar();
+		const cargaB = store.open('/b');
+		await vaciar();
+
+		lecturaA.resolver({ entries: [archivo('/a', 'de-a', 99)] });
+		await cargaA;
+		await vaciar();
+
+		expect(store.isLoading).toBe(true);
+		expect(store.nodes).toEqual([]);
+
+		lecturaB.resolver({ entries: [archivo('/b', 'de-b', 5)] });
+		await cargaB;
+		expect(store.isLoading).toBe(false);
+		expect(store.nodes.map((n) => n.name)).toEqual(['de-b']);
+	});
+
+	test('el error de una carga vieja no pisa los nodos de la nueva', async () => {
+		const consola = spyOn(console, 'error').mockImplementation(() => {});
+		const lecturaA = diferida<{ entries: Entrada[] }>();
+		responder('read_dir', ({ path }: Record<string, unknown>) =>
+			path === '/a' ? lecturaA.promesa : { entries: [archivo('/b', 'de-b', 5)] }
+		);
+		const store = useDiskAnalyzerStore();
+
+		const cargaA = store.open('/a');
+		await vaciar();
+		await store.open('/b');
+
+		lecturaA.rechazar(new Error('tarde y mal'));
+		await cargaA;
+		await vaciar();
+
+		expect(store.error).toBeNull();
+		expect(store.nodes.map((n) => n.name)).toEqual(['de-b']);
+		consola.mockRestore();
+	});
+});
+
+describe('analizador de disco: errores de carga', () => {
+	test('si read_dir falla deja el error, sin nodos y sin cargando', async () => {
+		const consola = spyOn(console, 'error').mockImplementation(() => {});
+		responder('read_dir', () => {
+			throw new Error('permiso denegado');
+		});
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+
+		expect(store.error).toContain('permiso denegado');
+		expect(store.nodes).toEqual([]);
+		expect(store.isLoading).toBe(false);
+		consola.mockRestore();
+	});
+
+	test('si get_dir_sizes_batch falla deja el error y sin nodos', async () => {
+		const consola = spyOn(console, 'error').mockImplementation(() => {});
+		responder('get_dir_sizes_batch', () => {
+			throw new Error('sin caché');
+		});
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+
+		expect(store.error).toContain('sin caché');
+		expect(store.nodes).toEqual([]);
+		expect(store.isLoading).toBe(false);
+		consola.mockRestore();
+	});
+
+	test('una carga que sale bien después de un error borra el error', async () => {
+		const consola = spyOn(console, 'error').mockImplementation(() => {});
+		responder('read_dir', () => {
+			throw new Error('roto');
+		});
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		expect(store.error).not.toBeNull();
+
+		prepararBackend();
+		await store.refresh();
+
+		expect(store.error).toBeNull();
+		expect(store.nodes.length).toBe(3);
+		consola.mockRestore();
+	});
+});
+
+describe('analizador de disco: refrescar', () => {
+	test('invalida el caché de la ruta actual, las subcarpetas y los ancestros, y recarga', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		await store.enter('/r/sub');
+		const lecturas = pedidos('read_dir').length;
+
+		await store.refresh();
+
+		const invalidaciones = pedidos('invalidate_dir_size_cache');
+		expect(invalidaciones.length).toBe(1);
+		const rutas = invalidaciones[0].argumentos.paths as string[];
+		expect(rutas).toContain('/r/sub');
+		expect(rutas).toContain('/r');
+		expect(rutas).toContain('/r/sub/hondo');
+		expect(rutas).not.toContain('/r/sub/b.bin');
+		expect(pedidos('read_dir').length).toBe(lecturas + 1);
+	});
+
+	test('si invalidar el caché falla, igual recarga', async () => {
+		const consola = spyOn(console, 'error').mockImplementation(() => {});
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		responder('invalidate_dir_size_cache', () => {
+			throw new Error('no se pudo');
+		});
+		const lecturas = pedidos('read_dir').length;
+		await store.refresh();
+
+		expect(pedidos('read_dir').length).toBe(lecturas + 1);
+		expect(store.error).toBeNull();
+		consola.mockRestore();
+	});
+
+	test('sin análisis abierto no hace nada', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.refresh();
+
+		expect(pedidos('invalidate_dir_size_cache').length).toBe(0);
+		expect(pedidos('read_dir').length).toBe(0);
+	});
+});
+
+describe('analizador de disco: mandar a la papelera', () => {
+	test('pide la papelera sin permitir la elevación, para no caer en borrado definitivo', async () => {
+		responder('delete_items', () => ({ success: true }));
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		await store.deleteToTrash('/r/a.txt');
+
+		const borrados = pedidos('delete_items');
+		expect(borrados.length).toBe(1);
+		expect(borrados[0].argumentos).toEqual({
+			paths: ['/r/a.txt'],
+			useTrash: true,
+			allowElevation: false,
+		});
+		expect(borrados[0].argumentos.allowElevation).toBe(false);
+	});
+
+	test('si se borró, refresca el nivel y devuelve true', async () => {
+		responder('delete_items', () => ({ success: true }));
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		const lecturas = pedidos('read_dir').length;
+
+		const resultado = await store.deleteToTrash('/r/a.txt');
+
+		expect(resultado).toBe(true);
+		expect(pedidos('read_dir').length).toBe(lecturas + 1);
+		expect(pedidos('invalidate_dir_size_cache').length).toBe(1);
+	});
+
+	test('si el borrado falla no refresca y devuelve false', async () => {
+		responder('delete_items', () => ({ success: false }));
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		const lecturas = pedidos('read_dir').length;
+
+		const resultado = await store.deleteToTrash('/r/a.txt');
+
+		expect(resultado).toBe(false);
+		expect(pedidos('read_dir').length).toBe(lecturas);
+		expect(pedidos('invalidate_dir_size_cache').length).toBe(0);
+	});
+});
