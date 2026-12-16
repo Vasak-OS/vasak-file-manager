@@ -5,6 +5,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef } from 'vue';
+import { useDirSizesStore } from '@/stores/runtime/dir-sizes';
 import type { FileOperationResult } from '@/stores/runtime/file-operation-runner';
 import type { DirContents } from '@/types/dir-entry';
 import {
@@ -13,6 +14,12 @@ import {
 	loadChildren,
 	totalSize,
 } from '@/utils/disk-usage-tree';
+
+/**
+ * El tope de cálculo que se le pasa a `get_dir_sizes_batch`. Amplio a propósito:
+ * el analizador quiere el tamaño real, no el parcial de los 500 ms por omisión.
+ */
+const BATCH_TIMEOUT_MS = 30_000;
 
 /** El resultado crudo de `get_dir_sizes_batch`, como lo serializa el backend. */
 interface DirSizeResult {
@@ -55,9 +62,15 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 			return contents.entries;
 		},
 		batchSizes: async (paths) => {
+			// `get_dir_sizes_batch` siempre aplica un tope —a diferencia de
+			// `get_dir_size`, que con `null` calcula sin límite—, y el de por
+			// omisión son 500 ms: con eso una carpeta grande vuelve `Partial` y
+			// su tamaño quedaría corto, mostrado como si fuera el real. Un tope
+			// amplio deja que el cálculo termine (el resultado queda cacheado,
+			// así que sólo se paga una vez); el analizador vive de ese caché.
 			const results = await invoke<DirSizeResult[]>('get_dir_sizes_batch', {
 				paths,
-				timeoutMs: null,
+				timeoutMs: BATCH_TIMEOUT_MS,
 				useCache: true,
 			});
 			return new Map(paths.map((path, index) => [path, results[index]?.size ?? 0]));
@@ -109,6 +122,10 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 
 	/** Entra en una subcarpeta del nivel actual. */
 	async function enter(path: string) {
+		// Dos activaciones seguidas del mismo bloque —doble Enter antes de que
+		// termine la carga— apilarían la ruta dos veces y después «subir» no
+		// movería nada. Entrar a la carpeta en la que ya se está no hace nada.
+		if (path === currentPath.value) return;
 		stack.value = [...stack.value, path];
 		await loadLevel(path);
 	}
@@ -132,20 +149,39 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 	 * carpeta, de sus subcarpetas y de todos los ancestros de la pila: lo que se
 	 * borró encoge también a las carpetas de arriba, así que las migas de pan no
 	 * deben seguir mostrando el tamaño viejo al subir.
+	 *
+	 * Invalida con el store de tamaños del gestor —no sólo el backend—: el
+	 * navegador de carpetas tiene su propio caché de tamaños `Complete` que
+	 * `requestSize` sirve sin volver a preguntar, así que un borrado hecho desde
+	 * acá tiene que vaciar también ese caché o la carpeta de arriba muestra el
+	 * tamaño viejo. `invalidate` del store ya invalida el backend además.
 	 */
 	async function refresh() {
 		const path = currentPath.value;
 		if (!path) return;
+
+		// La secuencia de navegación al empezar: si mientras se invalida el caché
+		// (hay un `await`) alguien navega a otra carpeta, esta recarga quedó
+		// vieja y no debe pisar el nivel nuevo con un `loadLevel` más reciente.
+		const generation = loadSeq;
 
 		const toInvalidate = [
 			...stack.value,
 			...nodes.value.filter((node) => node.isDir).map((node) => node.path),
 		];
 		try {
+			// El backend primero y con `await`: la recarga pide tamaños con
+			// `useCache`, así que el caché tiene que estar limpio antes de leer.
 			await invoke('invalidate_dir_size_cache', { paths: toInvalidate });
 		} catch (invalidateError) {
 			console.error('No se pudo invalidar el caché de tamaños:', invalidateError);
 		}
+		// Y el caché local del navegador de carpetas: su valor `Complete` lo
+		// sirve sin volver a preguntar, así que un borrado desde acá también lo
+		// vacía. `clearLocalCache` no vuelve a invalidar el backend (ya se hizo).
+		useDirSizesStore().clearLocalCache();
+
+		if (generation !== loadSeq || !isOpen.value || currentPath.value !== path) return;
 
 		await loadLevel(path);
 	}

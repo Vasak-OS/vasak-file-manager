@@ -7,6 +7,7 @@
 
 import { beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { createPinia, setActivePinia } from 'pinia';
+import { useDirSizesStore } from '@/stores/runtime/dir-sizes';
 import { useDiskAnalyzerStore } from '@/stores/runtime/disk-analyzer';
 import { olvidarTodo, pedidos, responder } from './dobles';
 
@@ -411,5 +412,121 @@ describe('analizador de disco: mandar a la papelera', () => {
 		expect(resultado).toBe(false);
 		expect(pedidos('read_dir').length).toBe(lecturas);
 		expect(pedidos('invalidate_dir_size_cache').length).toBe(0);
+	});
+});
+
+describe('analizador de disco: entrar a la carpeta actual', () => {
+	test('un segundo enter sobre la misma carpeta no apila ni vuelve a leer', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		await store.enter('/r/sub');
+		const lecturas = pedidos('read_dir').length;
+
+		await store.enter('/r/sub');
+
+		expect(store.stack).toEqual(['/r', '/r/sub']);
+		expect(pedidos('read_dir').length).toBe(lecturas);
+	});
+
+	test('después de un doble enter, subir sí vuelve a la carpeta anterior', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		await store.enter('/r/sub');
+		await store.enter('/r/sub');
+		await store.goUp();
+
+		expect(store.stack).toEqual(['/r']);
+		expect(store.currentPath).toBe('/r');
+	});
+
+	test('entrar a una subcarpeta distinta sigue apilando', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		await store.enter('/r/sub');
+		await store.enter('/r/sub/hondo');
+
+		expect(store.stack).toEqual(['/r', '/r/sub', '/r/sub/hondo']);
+	});
+});
+
+describe('analizador de disco: refrescar y el caché local de tamaños', () => {
+	const resultado = (path: string, size: number) => ({
+		path,
+		size,
+		status: 'Complete' as const,
+		file_count: 1,
+		dir_count: 0,
+		error: null,
+	});
+
+	test('vacía el caché local del navegador de carpetas', async () => {
+		responder('get_dir_size', ({ path }: Record<string, unknown>) =>
+			resultado(path as string, 999)
+		);
+		const store = useDiskAnalyzerStore();
+		const tamanos = useDirSizesStore();
+		await store.open('/r');
+		await tamanos.requestSize('/r/sub');
+		await tamanos.requestSize('/otra/ruta');
+		expect(tamanos.getSize('/r/sub')?.size).toBe(999);
+
+		await store.refresh();
+
+		expect(tamanos.getSize('/r/sub')).toBeUndefined();
+		expect(tamanos.getSize('/otra/ruta')).toBeUndefined();
+	});
+
+	test('invalida el caché del backend una sola vez', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		await store.refresh();
+
+		const invalidaciones = pedidos('invalidate_dir_size_cache');
+		expect(invalidaciones.length).toBe(1);
+		expect(invalidaciones[0].argumentos.paths).toEqual(['/r', '/r/sub', '/r/otra']);
+	});
+});
+
+describe('analizador de disco: refrescar no pisa una navegación posterior', () => {
+	test('si se navega mientras se invalida, el refresco viejo no recarga', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		const invalidacion = diferida<undefined>();
+		responder('invalidate_dir_size_cache', () => invalidacion.promesa);
+
+		const refresco = store.refresh();
+		await vaciar();
+		await store.enter('/r/sub');
+		const lecturas = pedidos('read_dir').length;
+
+		invalidacion.resolver(undefined);
+		await refresco;
+		await vaciar();
+
+		expect(pedidos('read_dir').length).toBe(lecturas);
+		expect(store.stack).toEqual(['/r', '/r/sub']);
+		expect(store.nodes.map((n) => n.name)).toEqual(['b.bin', 'hondo']);
+		expect(store.isLoading).toBe(false);
+	});
+
+	test('si se cierra mientras se invalida, el refresco no reabre ni repone nada', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		const invalidacion = diferida<undefined>();
+		responder('invalidate_dir_size_cache', () => invalidacion.promesa);
+
+		const refresco = store.refresh();
+		await vaciar();
+		store.close();
+		const lecturas = pedidos('read_dir').length;
+
+		invalidacion.resolver(undefined);
+		await refresco;
+		await vaciar();
+
+		expect(pedidos('read_dir').length).toBe(lecturas);
+		expect(store.nodes).toEqual([]);
+		expect(store.stack).toEqual([]);
+		expect(store.isOpen).toBe(false);
 	});
 });

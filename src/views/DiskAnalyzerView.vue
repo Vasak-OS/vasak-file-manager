@@ -176,8 +176,8 @@ async function confirmDelete() {
           :role="tile.item.isDir ? 'button' : undefined"
           :tabindex="tile.item.isDir ? 0 : undefined"
           @click="onTileClick(tile.item)"
-          @keydown.enter="onTileClick(tile.item)"
-          @keydown.space.prevent="onTileClick(tile.item)">
+          @keydown.enter.self="onTileClick(tile.item)"
+          @keydown.space.self.prevent="onTileClick(tile.item)">
           <div v-if="fitsLabel(tile.rect)"
             class="flex h-full flex-col justify-between gap-0.5 p-1.5"
             :class="tile.item.isDir ? 'text-tx-on-primary' : 'text-tx-main'">
@@ -189,11 +189,16 @@ async function confirmDelete() {
             <span class="truncate text-body-xs opacity-80">{{ formatBytes(tile.item.size) }}</span>
           </div>
 
+          <!-- `stop-propagation` del propio ActionButton, no `@click.stop`: el
+               componente emite `click` sin el evento, así que el modificador
+               `.stop` reventaría sobre `undefined` y el botón no abriría nada.
+               La prop corta la propagación nativa, que además evita que el clic
+               entre a la carpeta del bloque. -->
           <ActionButton v-if="fitsDelete(tile.rect)"
             :label="''" :icon-alt="t('diskAnalyzer.delete')" :title="t('diskAnalyzer.delete')"
-            icon="user-trash" variant="ghost"
+            icon="user-trash" variant="ghost" :stop-propagation="true"
             class="absolute right-0.5 top-0.5 opacity-0 transition-opacity duration-150 ease-ui-out group-hover:opacity-100 group-focus-within:opacity-100"
-            @click.stop="askDelete(tile.item)" />
+            @click="askDelete(tile.item)" />
         </div>
       </div>
 

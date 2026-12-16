@@ -137,6 +137,7 @@ watch(
 			// Las vistas overlay no conviven: abrir la búsqueda cierra las otras.
 			trashStore.close();
 			userSettingsStore.close();
+			diskAnalyzerStore.close();
 			wasSplitViewBeforeSearch.value = isSplitView.value;
 
 			if (isSplitView.value) {
@@ -162,6 +163,7 @@ watch(
 		if (isOpen) {
 			globalSearchStore.close();
 			userSettingsStore.close();
+			diskAnalyzerStore.close();
 		}
 	}
 );
@@ -173,6 +175,19 @@ watch(
 		if (isOpen) {
 			globalSearchStore.close();
 			trashStore.close();
+			diskAnalyzerStore.close();
+		}
+	}
+);
+
+// El analizador de disco es otra vista overlay: abrirlo cierra las demás.
+watch(
+	() => diskAnalyzerStore.isOpen,
+	(isOpen) => {
+		if (isOpen) {
+			globalSearchStore.close();
+			trashStore.close();
+			userSettingsStore.close();
 		}
 	}
 );
@@ -449,9 +464,10 @@ async function handleRedoShortcut() {
 }
 
 async function handleDeleteShortcut() {
-	// Con los ajustes abiertos el overlay tapa los paneles: Supr no debe ir a la
-	// selección oculta de abajo (mandarla a la papelera es destructivo).
-	if (userSettingsStore.isOpen) return;
+	// Con los ajustes o el analizador abiertos el overlay tapa los paneles: Supr
+	// no debe ir a la selección oculta de abajo (mandarla a la papelera es
+	// destructivo). `inert` no alcanza: el atajo escucha en el documento.
+	if (userSettingsStore.isOpen || diskAnalyzerStore.isOpen) return;
 
 	const pane = getActivePaneRef();
 	if (!pane) return;
@@ -463,8 +479,8 @@ async function handleDeleteShortcut() {
 
 async function handleDeletePermanentlyShortcut() {
 	// Igual que arriba, y acá el borrado es permanente: más razón para no tocar
-	// la selección oculta mientras los ajustes tapan los paneles.
-	if (userSettingsStore.isOpen) return;
+	// la selección oculta mientras un overlay tapa los paneles.
+	if (userSettingsStore.isOpen || diskAnalyzerStore.isOpen) return;
 
 	const pane = getActivePaneRef();
 	if (!pane) return;
