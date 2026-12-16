@@ -42,7 +42,7 @@ describe('assembleChildren', () => {
 	});
 
 	test('una carpeta lleva el tamaño recursivo del mapa, no el de su entrada', () => {
-		const nodes = assembleChildren([dir('d', 4096)], new Map([['/r/d', 9999]]));
+		const nodes = assembleChildren([dir('d', 4096)], new Map([['/r/d', { size: 9999 }]]));
 		expect(nodes[0]).toEqual({ name: 'd', path: '/r/d', size: 9999, isDir: true });
 	});
 
@@ -53,14 +53,14 @@ describe('assembleChildren', () => {
 
 	test('un enlace simbólico a carpeta no se recorre: lleva su propio tamaño', () => {
 		const link: DirEntryLike = { ...dir('lnk', 11), is_symlink: true };
-		const nodes = assembleChildren([link], new Map([['/r/lnk', 777_777]]));
+		const nodes = assembleChildren([link], new Map([['/r/lnk', { size: 777_777 }]]));
 		expect(nodes[0].size).toBe(11);
 	});
 
 	test('ordena de mayor a menor tamaño', () => {
 		const nodes = assembleChildren(
 			[file('chico', 1), dir('carpeta'), file('medio', 50)],
-			new Map([['/r/carpeta', 500]])
+			new Map([['/r/carpeta', { size: 500 }]])
 		);
 		expect(nodes.map((n) => n.name)).toEqual(['carpeta', 'medio', 'chico']);
 	});
@@ -72,6 +72,42 @@ describe('assembleChildren', () => {
 
 	test('una lista vacía da una lista vacía', () => {
 		expect(assembleChildren([], new Map())).toEqual([]);
+	});
+});
+
+describe('assembleChildren: tamaños incompletos', () => {
+	test('una carpeta cuyo tamaño vino incompleto sale marcada como incompleta', () => {
+		const nodes = assembleChildren(
+			[dir('d')],
+			new Map([['/r/d', { size: 321, incomplete: true }]])
+		);
+		expect(nodes[0].size).toBe(321);
+		expect(nodes[0].incomplete).toBe(true);
+	});
+
+	test('una carpeta con tamaño normal no lleva la marca', () => {
+		const nodes = assembleChildren([dir('d')], new Map([['/r/d', { size: 321 }]]));
+		expect(nodes[0].incomplete).toBeUndefined();
+		expect('incomplete' in nodes[0]).toBe(false);
+	});
+
+	test('sólo se marca la carpeta incompleta, no sus hermanas', () => {
+		const nodes = assembleChildren(
+			[dir('a'), dir('b'), file('f', 1)],
+			new Map([
+				['/r/a', { size: 10, incomplete: true }],
+				['/r/b', { size: 20 }],
+			])
+		);
+		expect(nodes.filter((n) => n.incomplete).map((n) => n.name)).toEqual(['a']);
+	});
+
+	test('totalSize suma el tamaño aunque el nodo esté incompleto', () => {
+		const nodes = assembleChildren(
+			[dir('a'), file('f', 5)],
+			new Map([['/r/a', { size: 10, incomplete: true }]])
+		);
+		expect(totalSize(nodes)).toBe(15);
 	});
 });
 
@@ -104,7 +140,7 @@ describe('loadChildren con dependencias simuladas', () => {
 			listDir: async () => entries,
 			batchSizes: async (paths) => {
 				asked.push(paths);
-				return new Map(paths.map((p) => [p, 100]));
+				return new Map(paths.map((p) => [p, { size: 100 }]));
 			},
 		};
 
@@ -152,7 +188,7 @@ describe('loadChildren contra du sobre un árbol real', () => {
 					is_symlink: st.isSymbolicLink(),
 				};
 			}),
-		batchSizes: async (paths) => new Map(paths.map((p) => [p, duBytes(p)])),
+		batchSizes: async (paths) => new Map(paths.map((p) => [p, { size: duBytes(p) }])),
 	};
 
 	/** Un enlace a carpeta se reporta como carpeta, igual que `read_dir`. */

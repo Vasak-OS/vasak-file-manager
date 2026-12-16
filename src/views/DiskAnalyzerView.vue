@@ -74,6 +74,14 @@ const visibleTiles = computed(() =>
 /** Hay nodos pero todos ocupan 0 bytes: no es lo mismo que una carpeta vacía. */
 const allEmpty = computed(() => store.nodes.length > 0 && store.currentTotal === 0);
 
+/**
+ * El tamaño con un «≥» adelante cuando quedó incompleto: el cálculo recursivo no
+ * terminó, así que el número es una cota inferior, no el tamaño exacto.
+ */
+function sizeLabel(size: number, incomplete?: boolean) {
+	return incomplete ? `≥ ${formatBytes(size)}` : formatBytes(size);
+}
+
 function tileStyle(rect: Rect) {
 	const width = Math.max(0, rect.width - GAP * 2);
 	const height = Math.max(0, rect.height - GAP * 2);
@@ -158,7 +166,10 @@ async function confirmDelete() {
           </span>
         </template>
       </nav>
-      <span class="shrink-0 text-body-s text-tx-muted">{{ formatBytes(store.currentTotal) }}</span>
+      <span class="shrink-0 text-body-s text-tx-muted"
+        :title="store.currentTotalIncomplete ? t('diskAnalyzer.incompleteHint') : undefined">{{
+          sizeLabel(store.currentTotal, store.currentTotalIncomplete)
+        }}</span>
       <ActionButton :label="''" :icon-alt="t('diskAnalyzer.up')" :title="t('diskAnalyzer.up')"
         icon="go-up" variant="ghost" :disabled="!store.canGoUp" @click="store.goUp()" />
       <ActionButton :label="''" :icon-alt="t('diskAnalyzer.close')" :title="t('diskAnalyzer.close')"
@@ -186,7 +197,10 @@ async function confirmDelete() {
                 class="shrink-0 opacity-80" />
               <span class="min-w-0 truncate text-body-s font-medium">{{ tile.item.name }}</span>
             </div>
-            <span class="truncate text-body-xs opacity-80">{{ formatBytes(tile.item.size) }}</span>
+            <span class="truncate text-body-xs opacity-80"
+              :title="tile.item.incomplete ? t('diskAnalyzer.incompleteHint') : undefined">{{
+                sizeLabel(tile.item.size, tile.item.incomplete)
+              }}</span>
           </div>
 
           <!-- `stop-propagation` del propio ActionButton, no `@click.stop`: el

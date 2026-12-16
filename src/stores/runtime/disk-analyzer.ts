@@ -9,6 +9,7 @@ import { useDirSizesStore } from '@/stores/runtime/dir-sizes';
 import type { FileOperationResult } from '@/stores/runtime/file-operation-runner';
 import type { DirContents } from '@/types/dir-entry';
 import {
+	type DirSize,
 	type DiskUsageDeps,
 	type DiskUsageNode,
 	loadChildren,
@@ -50,6 +51,8 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 	const rootPath = computed(() => stack.value[0] ?? null);
 	const canGoUp = computed(() => stack.value.length > 1);
 	const currentTotal = computed(() => totalSize(nodes.value));
+	/** Si algún nodo del nivel quedó incompleto, el total es una cota inferior. */
+	const currentTotalIncomplete = computed(() => nodes.value.some((node) => node.incomplete));
 
 	/**
 	 * Las idas al backend. El tamaño de cada subcarpeta se toma por índice del
@@ -72,7 +75,9 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 				timeoutMs: BATCH_TIMEOUT_MS,
 				useCache: true,
 			});
-			const sizes = new Map(paths.map((path, index) => [path, results[index]?.size ?? 0]));
+			const sizes = new Map<string, DirSize>(
+				paths.map((path, index) => [path, { size: results[index]?.size ?? 0 }])
+			);
 
 			// Los que no terminaron se recalculan sin tope con `get_dir_size`
 			// (`null`), que sí calcula el total completo y lo deja cacheado; así
@@ -88,7 +93,15 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 							path,
 							timeoutMs: null,
 						});
-						if (full?.status === 'Complete') sizes.set(path, full.size);
+						// Si el recálculo sin tope termina, es el tamaño exacto. Si
+						// no (lo cancelaron o falló), queda la cota del batch, pero
+						// marcada `incomplete` para no presentarla como exacta.
+						if (full?.status === 'Complete') {
+							sizes.set(path, { size: full.size });
+						} else {
+							const size = Math.max(sizes.get(path)?.size ?? 0, full?.size ?? 0);
+							sizes.set(path, { size, incomplete: true });
+						}
 					})
 				);
 			}
@@ -239,6 +252,7 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 		rootPath,
 		canGoUp,
 		currentTotal,
+		currentTotalIncomplete,
 		open,
 		close,
 		enter,

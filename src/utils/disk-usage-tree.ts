@@ -22,12 +22,24 @@ export interface DirEntryLike {
 	is_symlink?: boolean;
 }
 
+/**
+ * El tamaño recursivo de una carpeta. `incomplete` marca que el backend no pudo
+ * terminar el cálculo (lo canceló o falló), así que el número es una cota
+ * inferior, no el tamaño exacto: el que lo use no debe presentarlo como exacto.
+ */
+export interface DirSize {
+	size: number;
+	incomplete?: boolean;
+}
+
 /** Un bloque del treemap: un archivo o una carpeta con su tamaño. */
 export interface DiskUsageNode {
 	name: string;
 	path: string;
 	size: number;
 	isDir: boolean;
+	/** El tamaño es una cota inferior: el cálculo recursivo no terminó. */
+	incomplete?: boolean;
 }
 
 /** Las idas al backend, inyectadas para poder probar sin Tauri. */
@@ -35,7 +47,7 @@ export interface DiskUsageDeps {
 	/** Lista las entradas directas de una carpeta. */
 	listDir: (path: string) => Promise<DirEntryLike[]>;
 	/** Tamaño recursivo de cada ruta; la clave es la ruta pedida tal cual. */
-	batchSizes: (paths: string[]) => Promise<Map<string, number>>;
+	batchSizes: (paths: string[]) => Promise<Map<string, DirSize>>;
 }
 
 /**
@@ -52,18 +64,23 @@ export interface DiskUsageDeps {
  */
 export function assembleChildren(
 	entries: DirEntryLike[],
-	dirSizes: Map<string, number>
+	dirSizes: Map<string, DirSize>
 ): DiskUsageNode[] {
-	const nodes = entries.map((entry) => {
+	const nodes = entries.map((entry): DiskUsageNode => {
 		const isRecursiveDir = entry.is_dir && !entry.is_symlink;
-		const size = isRecursiveDir ? (dirSizes.get(entry.path) ?? 0) : entry.size;
+		const dirSize = isRecursiveDir ? dirSizes.get(entry.path) : undefined;
+		const size = isRecursiveDir ? (dirSize?.size ?? 0) : entry.size;
 
-		return {
+		const node: DiskUsageNode = {
 			name: entry.name,
 			path: entry.path,
 			size,
 			isDir: entry.is_dir,
 		};
+		// Sólo se marca cuando de veras quedó incompleto, para no ensuciar los
+		// nodos comunes (y para que las comparaciones por igualdad sigan limpias).
+		if (dirSize?.incomplete) node.incomplete = true;
+		return node;
 	});
 
 	return nodes.sort((a, b) => b.size - a.size || a.name.localeCompare(b.name));
@@ -81,7 +98,7 @@ export async function loadChildren(path: string, deps: DiskUsageDeps): Promise<D
 		.map((entry) => entry.path);
 
 	const dirSizes =
-		dirPaths.length > 0 ? await deps.batchSizes(dirPaths) : new Map<string, number>();
+		dirPaths.length > 0 ? await deps.batchSizes(dirPaths) : new Map<string, DirSize>();
 
 	return assembleChildren(entries, dirSizes);
 }

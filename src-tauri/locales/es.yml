@@ -423,6 +423,7 @@ diskAnalyzer:
   cancel: Cancelar
   deleteConfirmTitle: ¿Mandar a la papelera?
   deleteConfirmQuestion: Esto manda el elemento a la papelera. Lo podés restaurar desde ahí.
+  incompleteHint: No se pudo terminar de calcular este tamaño; es un mínimo, no el total exacto.
 tabs:
   newTab: Nueva Pestaña
   close: Cerrar

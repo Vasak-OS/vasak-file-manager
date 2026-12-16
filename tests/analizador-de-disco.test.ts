@@ -612,12 +612,67 @@ describe('analizador de disco: tamaños que volvieron sin terminar', () => {
 		expect(store.nodes.find((n) => n.name === 'sub')?.size).toBe(999);
 	});
 
-	test('si el recálculo tampoco termina, se conserva el tamaño que había', async () => {
+	test('si el recálculo no termina y devolvió más, queda ese tamaño y el nodo incompleto', async () => {
 		prepararParcial('Partial', 'Timeout');
 		const store = useDiskAnalyzerStore();
 		await store.open('/r');
 
-		expect(store.nodes.find((n) => n.name === 'sub')?.size).toBe(100);
+		const sub = store.nodes.find((n) => n.name === 'sub');
+		expect(sub?.size).toBe(999);
+		expect(sub?.incomplete).toBe(true);
+	});
+
+	test('si el recálculo falla con Error, queda el parcial del batch y el nodo incompleto', async () => {
+		prepararParcial('Partial', 'Error');
+		responder('get_dir_size', ({ path }: Record<string, unknown>) =>
+			tamano(path as string, 0, 'Error')
+		);
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+
+		const sub = store.nodes.find((n) => n.name === 'sub');
+		expect(sub?.size).toBe(100);
+		expect(sub?.incomplete).toBe(true);
+	});
+
+	test('si el recálculo se cancela, el nodo queda incompleto', async () => {
+		prepararParcial('Partial', 'Cancelled');
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+
+		expect(store.nodes.find((n) => n.name === 'sub')?.incomplete).toBe(true);
+	});
+
+	test('la carpeta que sí terminó no lleva la marca de incompleta', async () => {
+		prepararParcial('Partial', 'Error');
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+
+		expect(store.nodes.find((n) => n.name === 'otra')?.incomplete).toBeUndefined();
+	});
+
+	test('si el recálculo termina, el nodo no queda marcado', async () => {
+		prepararParcial('Partial');
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+
+		expect(store.nodes.find((n) => n.name === 'sub')?.incomplete).toBeUndefined();
+		expect(store.currentTotalIncomplete).toBe(false);
+	});
+
+	test('el total del nivel se marca incompleto cuando algún nodo lo está', async () => {
+		prepararParcial('Partial', 'Error');
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+
+		expect(store.currentTotalIncomplete).toBe(true);
+	});
+
+	test('el total del nivel no se marca si todo vino completo', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+
+		expect(store.currentTotalIncomplete).toBe(false);
 	});
 
 	test('si todo vino completo no se llama a get_dir_size', async () => {
