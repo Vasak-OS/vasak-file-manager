@@ -592,4 +592,81 @@ mod tests {
 
         assert_eq!(resultado.status, SizeStatus::Cancelled);
     }
+
+    /// Referencia independiente de la métrica del backend: suma recursiva de la
+    /// longitud de los archivos regulares, sin la metadata de las carpetas y sin
+    /// seguir enlaces simbólicos. Recorrido propio con `std::fs`, no el código
+    /// bajo prueba.
+    fn bytes_de_archivos_regulares(dir: &Path) -> u64 {
+        let mut total = 0;
+        for entrada in std::fs::read_dir(dir).unwrap() {
+            let ruta = entrada.unwrap().path();
+            let meta = std::fs::symlink_metadata(&ruta).unwrap();
+            if meta.is_file() {
+                total += meta.len();
+            } else if meta.is_dir() {
+                total += bytes_de_archivos_regulares(&ruta);
+            }
+        }
+        total
+    }
+
+    /// La misma suma, pero con `find -type f`, que no cuenta carpetas ni enlaces.
+    #[cfg(unix)]
+    fn bytes_segun_find(dir: &Path) -> u64 {
+        let salida = std::process::Command::new("find")
+            .arg(dir)
+            .args(["-type", "f", "-printf", "%s\\n"])
+            .output()
+            .expect("find tiene que estar disponible");
+        assert!(salida.status.success());
+        String::from_utf8(salida.stdout)
+            .unwrap()
+            .lines()
+            .map(|linea| linea.parse::<u64>().unwrap())
+            .sum()
+    }
+
+    fn pedir_lote(rutas: Vec<String>) -> Vec<DirSizeResult> {
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(get_dir_sizes_batch(rutas, Some(60_000), Some(false)))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn el_lote_suma_solo_archivos_regulares_igual_que_la_referencia_independiente() {
+        // Archivos de bytes fijos, subcarpetas anidadas, una carpeta vacía (que
+        // en producción vale 0, sin la metadata del inodo) y un enlace a un
+        // archivo pesado que no debe sumar su destino.
+        let dir = TestDir::new("lote");
+        armar_arbol(&dir.0);
+        std::fs::create_dir(dir.0.join("vacia")).unwrap();
+        std::fs::write(dir.0.join("pesado.bin"), vec![0u8; 50_000]).unwrap();
+        std::os::unix::fs::symlink(dir.0.join("pesado.bin"), dir.0.join("enlace-a-pesado"))
+            .unwrap();
+        std::os::unix::fs::symlink(dir.0.join("sub"), dir.0.join("enlace-a-sub")).unwrap();
+
+        let raiz = dir.0.to_string_lossy().to_string();
+        let sub = dir.0.join("sub").to_string_lossy().to_string();
+        let vacia = dir.0.join("vacia").to_string_lossy().to_string();
+
+        let resultados = pedir_lote(vec![raiz, sub, vacia]);
+
+        assert_eq!(resultados.len(), 3);
+        for r in &resultados {
+            assert_eq!(r.status, SizeStatus::Complete);
+        }
+
+        // Tamaños sembrados, a mano: 1357 del árbol + 50_000 del pesado.
+        assert_eq!(resultados[0].size, 1357 + 50_000);
+        assert_eq!(resultados[1].size, 7 + 1000);
+        assert_eq!(resultados[2].size, 0);
+
+        // Y contra las dos referencias independientes del código bajo prueba.
+        assert_eq!(resultados[0].size, bytes_de_archivos_regulares(&dir.0));
+        assert_eq!(resultados[0].size, bytes_segun_find(&dir.0));
+        assert_eq!(resultados[1].size, bytes_segun_find(&dir.0.join("sub")));
+        assert_eq!(resultados[2].size, bytes_segun_find(&dir.0.join("vacia")));
+    }
 }
