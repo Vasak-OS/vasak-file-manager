@@ -192,6 +192,22 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 	 * acá tiene que vaciar también ese caché o la carpeta de arriba muestra el
 	 * tamaño viejo. `invalidate` del store ya invalida el backend además.
 	 */
+	/**
+	 * Vacía el caché de tamaños de las rutas dadas: primero el del backend —con
+	 * `await`, porque la recarga pide tamaños con `useCache` y tiene que leerlo
+	 * limpio— y después el caché local del navegador de carpetas, cuyo valor
+	 * `Complete` se sirve sin volver a preguntar. `clearLocalCache` no vuelve a
+	 * invalidar el backend (ya se hizo).
+	 */
+	async function invalidateSizeCaches(paths: string[]) {
+		try {
+			await invoke('invalidate_dir_size_cache', { paths });
+		} catch (invalidateError) {
+			console.error('No se pudo invalidar el caché de tamaños:', invalidateError);
+		}
+		useDirSizesStore().clearLocalCache();
+	}
+
 	async function refresh() {
 		const path = currentPath.value;
 		if (!path) return;
@@ -205,17 +221,7 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 			...stack.value,
 			...nodes.value.filter((node) => node.isDir).map((node) => node.path),
 		];
-		try {
-			// El backend primero y con `await`: la recarga pide tamaños con
-			// `useCache`, así que el caché tiene que estar limpio antes de leer.
-			await invoke('invalidate_dir_size_cache', { paths: toInvalidate });
-		} catch (invalidateError) {
-			console.error('No se pudo invalidar el caché de tamaños:', invalidateError);
-		}
-		// Y el caché local del navegador de carpetas: su valor `Complete` lo
-		// sirve sin volver a preguntar, así que un borrado desde acá también lo
-		// vacía. `clearLocalCache` no vuelve a invalidar el backend (ya se hizo).
-		useDirSizesStore().clearLocalCache();
+		await invalidateSizeCaches(toInvalidate);
 
 		if (generation !== loadSeq || !isOpen.value || currentPath.value !== path) return;
 
@@ -229,6 +235,17 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 	 * devuelve `false` y la vista avisa—. Devuelve si se borró.
 	 */
 	async function deleteToTrash(path: string): Promise<boolean> {
+		// Se capturan las rutas afectadas ANTES del await: si el analizador se
+		// cierra durante el borrado, la pila se vacía y `refresh` no invalidaría
+		// nada. Lo borrado encoge a sus ancestros igual, así que esos tamaños hay
+		// que invalidarlos sí o sí —esté abierto o no— o el navegador de carpetas
+		// seguiría mostrando el tamaño viejo.
+		const affected = [
+			path,
+			...stack.value,
+			...nodes.value.filter((node) => node.isDir).map((node) => node.path),
+		];
+
 		const result = await invoke<FileOperationResult>('delete_items', {
 			paths: [path],
 			useTrash: true,
@@ -236,7 +253,9 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 		});
 
 		if (result.success) {
-			await refresh();
+			await invalidateSizeCaches(affected);
+			// Recargar sólo si el analizador sigue abierto en un nivel.
+			if (isOpen.value && currentPath.value) await loadLevel(currentPath.value);
 		}
 
 		return result.success;

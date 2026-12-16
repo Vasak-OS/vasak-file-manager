@@ -166,14 +166,34 @@ describe('loadChildren con dependencias simuladas', () => {
 	});
 });
 
-describe('loadChildren contra du sobre un árbol real', () => {
+describe('loadChildren sobre un árbol real, con la métrica del backend', () => {
 	let root = '';
 
-	const duBytes = (path: string): number => {
-		const out = spawnSync('du', ['-sb', path], { encoding: 'utf8' });
-		if (out.status !== 0) throw new Error(`du falló: ${out.stderr}`);
-		return Number(out.stdout.split('\t')[0]);
-	};
+	/**
+	 * El tamaño recursivo como lo suma el backend (`dir_size.rs`): sólo los
+	 * archivos regulares, sin la metadata de las carpetas ni los enlaces. Es el
+	 * que inyecta el adaptador; el esperado sale de los tamaños sembrados.
+	 */
+	function regularFilesBytes(path: string): number {
+		let total = 0;
+		for (const name of readdirSync(path)) {
+			const full = join(path, name);
+			const st = lstatSync(full);
+			if (st.isFile()) total += st.size;
+			else if (st.isDirectory()) total += regularFilesBytes(full);
+		}
+		return total;
+	}
+
+	/** Una referencia ajena al adaptador: `find` suma los archivos regulares. */
+	function findBytes(path: string): number {
+		const out = spawnSync('find', [path, '-type', 'f', '-printf', '%s\\n'], { encoding: 'utf8' });
+		if (out.status !== 0) throw new Error(`find falló: ${out.stderr}`);
+		return out.stdout
+			.split('\n')
+			.filter(Boolean)
+			.reduce((acc, linea) => acc + Number(linea), 0);
+	}
 
 	const deps: DiskUsageDeps = {
 		listDir: async (path) =>
@@ -188,7 +208,7 @@ describe('loadChildren contra du sobre un árbol real', () => {
 					is_symlink: st.isSymbolicLink(),
 				};
 			}),
-		batchSizes: async (paths) => new Map(paths.map((p) => [p, { size: duBytes(p) }])),
+		batchSizes: async (paths) => new Map(paths.map((p) => [p, { size: regularFilesBytes(p) }])),
 	};
 
 	/** Un enlace a carpeta se reporta como carpeta, igual que `read_dir`. */
@@ -200,6 +220,10 @@ describe('loadChildren contra du sobre un árbol real', () => {
 		}
 	}
 
+	// Los tamaños sembrados: de acá salen todos los esperados, a mano.
+	const FOTOS = 20_000 + 50_000 + 7_000;
+	const DOCS = 1234;
+
 	beforeAll(() => {
 		root = mkdtempSync(join(tmpdir(), 'vfm-treemap-'));
 		writeFileSync(join(root, 'raiz.bin'), Buffer.alloc(3000));
@@ -209,7 +233,7 @@ describe('loadChildren contra du sobre un árbol real', () => {
 		writeFileSync(join(root, 'fotos', 'viaje', 'b.jpg'), Buffer.alloc(50_000));
 		writeFileSync(join(root, 'fotos', 'viaje', 'dia1', 'c.jpg'), Buffer.alloc(7_000));
 		mkdirSync(join(root, 'docs'));
-		writeFileSync(join(root, 'docs', 'x.md'), Buffer.alloc(1234));
+		writeFileSync(join(root, 'docs', 'x.md'), Buffer.alloc(DOCS));
 		mkdirSync(join(root, 'vacia'));
 		// Enlace a una carpeta pesada: no debe sumar el tamaño del destino.
 		symlinkSync(join(root, 'fotos'), join(root, 'enlace-a-fotos'));
@@ -219,20 +243,24 @@ describe('loadChildren contra du sobre un árbol real', () => {
 		if (root) rmSync(root, { recursive: true, force: true });
 	});
 
-	test('el tamaño de cada carpeta coincide con du -sb', async () => {
+	test('cada carpeta lleva la suma de los archivos sembrados dentro, anidados incluidos', async () => {
 		const nodes = await loadChildren(root, deps);
-		const folders = nodes.filter((n) => n.isDir && n.name !== 'enlace-a-fotos');
+		const size = (name: string) => nodes.find((n) => n.name === name)?.size;
 
-		expect(folders.map((n) => n.name).sort()).toEqual(['docs', 'fotos', 'vacia']);
-		for (const folder of folders) {
-			expect(folder.size).toBe(duBytes(join(root, folder.name)));
-		}
+		expect(size('fotos')).toBe(FOTOS);
+		expect(size('docs')).toBe(DOCS);
 	});
 
-	test('las carpetas incluyen el contenido anidado y no sólo los archivos directos', async () => {
+	test('una carpeta vacía vale 0, sin la metadata de la carpeta', async () => {
 		const nodes = await loadChildren(root, deps);
-		const fotos = nodes.find((n) => n.name === 'fotos');
-		expect(fotos?.size).toBeGreaterThanOrEqual(20_000 + 50_000 + 7_000);
+		expect(nodes.find((n) => n.name === 'vacia')?.size).toBe(0);
+	});
+
+	test('los tamaños coinciden con una referencia ajena al adaptador (find -type f)', async () => {
+		const nodes = await loadChildren(root, deps);
+		for (const folder of nodes.filter((n) => n.isDir && n.name !== 'enlace-a-fotos')) {
+			expect(folder.size).toBe(findBytes(join(root, folder.name)));
+		}
 	});
 
 	test('los archivos llevan el tamaño exacto con el que se sembraron', async () => {
@@ -241,15 +269,10 @@ describe('loadChildren contra du sobre un árbol real', () => {
 		expect(nodes.find((n) => n.name === 'chico.txt')?.size).toBe(10);
 	});
 
-	test('el total coincide con la suma de du de los hijos', async () => {
+	test('el total es la suma de lo sembrado más el enlace', async () => {
 		const nodes = await loadChildren(root, deps);
-		const expected = readdirSync(root).reduce((acc, name) => {
-			const full = join(root, name);
-			const st = lstatSync(full);
-			// `du` sobre un enlace simbólico cuenta el enlace, no el destino.
-			return acc + (st.isFile() || st.isSymbolicLink() ? st.size : duBytes(full));
-		}, 0);
-		expect(totalSize(nodes)).toBe(expected);
+		const enlace = lstatSync(join(root, 'enlace-a-fotos')).size;
+		expect(totalSize(nodes)).toBe(3000 + 10 + FOTOS + DOCS + 0 + enlace);
 	});
 
 	test('el enlace a carpeta lleva el tamaño del enlace y no el del destino', async () => {

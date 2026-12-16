@@ -93,6 +93,15 @@ function sizeLabel(size: number, incomplete?: boolean) {
 	return incomplete ? `≥ ${formatBytes(size)}` : formatBytes(size);
 }
 
+/**
+ * El nombre accesible de un bloque de carpeta: nombre y tamaño. Va siempre,
+ * aunque el bloque sea tan chico que no entre ni la etiqueta ni el botón, para
+ * que un lector de pantalla pueda identificar la carpeta antes de entrar.
+ */
+function tileAriaLabel(node: DiskUsageNode) {
+	return `${node.name}, ${sizeLabel(node.size, node.incomplete)}`;
+}
+
 function tileStyle(rect: Rect) {
 	const width = Math.max(0, rect.width - GAP * 2);
 	const height = Math.max(0, rect.height - GAP * 2);
@@ -147,7 +156,10 @@ async function confirmDelete() {
 
 		if (deleted) {
 			toast.success({ title: 'notifications.trashed' });
-			pendingDelete.value = null;
+			// Sólo se limpia si el diálogo sigue siendo el de este borrado: si el
+			// usuario canceló y abrió otra confirmación mientras tanto, no hay que
+			// hacerle desaparecer la nueva.
+			if (pendingDelete.value === node) pendingDelete.value = null;
 		} else {
 			toast.error({ title: 'notifications.errorTrashItems' });
 		}
@@ -197,6 +209,7 @@ async function confirmDelete() {
           :style="tileStyle(tile.rect)"
           :role="tile.item.isDir ? 'button' : undefined"
           :tabindex="tile.item.isDir ? 0 : undefined"
+          :aria-label="tile.item.isDir ? tileAriaLabel(tile.item) : undefined"
           @click="onTileClick(tile.item)"
           @keydown.enter.self="onTileClick(tile.item)"
           @keydown.space.self.prevent="onTileClick(tile.item)">

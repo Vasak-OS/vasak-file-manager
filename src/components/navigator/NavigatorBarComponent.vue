@@ -608,6 +608,12 @@ function callActivePaneMethod(
 		| 'zoomReset'
 	>
 ): boolean {
+	// Con el analizador abierto los paneles están tapados pero su selección sigue
+	// viva: no hay que mandarles navegación ni «abrir» desde el documento, o
+	// Enter sobre un bloque del analizador terminaría abriendo la selección
+	// oculta del navegador en vez de entrar a la carpeta del bloque.
+	if (diskAnalyzerStore.isOpen) return false;
+
 	if (dismissalLayerStore.hasLayers) return false;
 
 	const hasRekaDismissableLayers = document.querySelectorAll('[data-dismissable-layer]').length > 0;
