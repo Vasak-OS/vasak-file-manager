@@ -245,6 +245,10 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 			...stack.value,
 			...nodes.value.filter((node) => node.isDir).map((node) => node.path),
 		];
+		// La secuencia de navegación al empezar: si el usuario navega durante el
+		// borrado o la invalidación, su propia carga manda y esta recarga no debe
+		// pisarla con un `loadLevel` más reciente del nivel viejo.
+		const generation = loadSeq;
 
 		const result = await invoke<FileOperationResult>('delete_items', {
 			paths: [path],
@@ -254,8 +258,11 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 
 		if (result.success) {
 			await invalidateSizeCaches(affected);
-			// Recargar sólo si el analizador sigue abierto en un nivel.
-			if (isOpen.value && currentPath.value) await loadLevel(currentPath.value);
+			// Recargar sólo si sigue abierto en un nivel y nadie navegó mientras
+			// tanto (si navegó, su carga ya muestra el nivel nuevo).
+			if (generation === loadSeq && isOpen.value && currentPath.value) {
+				await loadLevel(currentPath.value);
+			}
 		}
 
 		return result.success;

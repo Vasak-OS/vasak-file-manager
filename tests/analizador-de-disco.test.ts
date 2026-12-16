@@ -439,6 +439,37 @@ describe('analizador de disco: mandar a la papelera', () => {
 		expect(store.isOpen).toBe(false);
 	});
 
+	test('si se navega durante el borrado, el borrado invalida el caché pero no recarga encima', async () => {
+		const borrado = diferida<{ success: boolean }>();
+		responder('delete_items', () => borrado.promesa);
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		await store.enter('/r/sub');
+
+		const pendiente = store.deleteToTrash('/r/sub/b.bin');
+		await vaciar();
+		await store.goUp();
+		const lecturas = pedidos('read_dir').length;
+		const lotes = pedidos('get_dir_sizes_batch').length;
+
+		borrado.resolver({ success: true });
+		const resultado = await pendiente;
+		await vaciar();
+
+		expect(resultado).toBe(true);
+		const invalidaciones = pedidos('invalidate_dir_size_cache');
+		expect(invalidaciones.length).toBe(1);
+		const rutas = invalidaciones[0].argumentos.paths as string[];
+		expect(rutas).toContain('/r/sub/b.bin');
+		expect(rutas).toContain('/r');
+		expect(rutas).toContain('/r/sub');
+		expect(pedidos('read_dir').length).toBe(lecturas);
+		expect(pedidos('get_dir_sizes_batch').length).toBe(lotes);
+		expect(store.stack).toEqual(['/r']);
+		expect(store.nodes.map((n) => n.name)).toEqual(['sub', 'otra', 'a.txt']);
+		expect(store.isLoading).toBe(false);
+	});
+
 	test('si el borrado falla no refresca y devuelve false', async () => {
 		responder('delete_items', () => ({ success: false }));
 		const store = useDiskAnalyzerStore();
