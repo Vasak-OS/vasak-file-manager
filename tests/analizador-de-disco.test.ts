@@ -530,3 +530,104 @@ describe('analizador de disco: refrescar no pisa una navegación posterior', () 
 		expect(store.isOpen).toBe(false);
 	});
 });
+
+describe('analizador de disco: entrar mientras un nivel carga', () => {
+	test('con una carga en vuelo, enter no apila una carpeta que no es hija de la actual', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		const tamanos = diferida<Array<{ path: string; size: number }>>();
+		responder('get_dir_sizes_batch', () => tamanos.promesa);
+
+		const carga = store.enter('/r/sub');
+		await vaciar();
+		expect(store.isLoading).toBe(true);
+		const lecturas = pedidos('read_dir').length;
+
+		await store.enter('/r/otra');
+
+		expect(store.stack).toEqual(['/r', '/r/sub']);
+		expect(pedidos('read_dir').length).toBe(lecturas);
+
+		tamanos.resolver([{ path: '/r/sub/hondo', size: 70 }]);
+		await carga;
+		expect(store.stack).toEqual(['/r', '/r/sub']);
+		expect(store.isLoading).toBe(false);
+	});
+
+	test('cuando la carga termina, enter vuelve a funcionar', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		await store.enter('/r/sub');
+		await store.enter('/r/sub/hondo');
+
+		expect(store.stack).toEqual(['/r', '/r/sub', '/r/sub/hondo']);
+	});
+});
+
+describe('analizador de disco: tamaños que volvieron sin terminar', () => {
+	const tamano = (path: string, size: number, status: string) => ({
+		path,
+		size,
+		status,
+		file_count: 1,
+		dir_count: 0,
+		error: null,
+	});
+
+	function prepararParcial(estadoParcial: string, completoFinal = 'Complete') {
+		responder('get_dir_sizes_batch', ({ paths }: Record<string, unknown>) =>
+			(paths as string[]).map((path) =>
+				path === '/r/sub' ? tamano(path, 100, estadoParcial) : tamano(path, 500, 'Complete')
+			)
+		);
+		responder('get_dir_size', ({ path }: Record<string, unknown>) =>
+			tamano(path as string, 999, completoFinal)
+		);
+	}
+
+	test('la subcarpeta parcial se completa con get_dir_size y la completa se deja como vino', async () => {
+		prepararParcial('Partial');
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+
+		expect(store.nodes.find((n) => n.name === 'sub')?.size).toBe(999);
+		expect(store.nodes.find((n) => n.name === 'otra')?.size).toBe(500);
+	});
+
+	test('get_dir_size se pide sin tope y sólo para la ruta que no terminó', async () => {
+		prepararParcial('Partial');
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+
+		const pedidosCompletos = pedidos('get_dir_size');
+		expect(pedidosCompletos.length).toBe(1);
+		expect(pedidosCompletos[0].argumentos).toEqual({ path: '/r/sub', timeoutMs: null });
+	});
+
+	test('un resultado Timeout también se completa', async () => {
+		prepararParcial('Timeout');
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+
+		expect(store.nodes.find((n) => n.name === 'sub')?.size).toBe(999);
+	});
+
+	test('si el recálculo tampoco termina, se conserva el tamaño que había', async () => {
+		prepararParcial('Partial', 'Timeout');
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+
+		expect(store.nodes.find((n) => n.name === 'sub')?.size).toBe(100);
+	});
+
+	test('si todo vino completo no se llama a get_dir_size', async () => {
+		const store = useDiskAnalyzerStore();
+		await store.open('/r');
+		responder('get_dir_sizes_batch', ({ paths }: Record<string, unknown>) =>
+			(paths as string[]).map((path) => tamano(path, 5, 'Complete'))
+		);
+		await store.refresh();
+
+		expect(pedidos('get_dir_size').length).toBe(0);
+	});
+});

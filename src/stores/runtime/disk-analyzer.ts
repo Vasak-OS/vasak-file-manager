@@ -62,18 +62,38 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 			return contents.entries;
 		},
 		batchSizes: async (paths) => {
-			// `get_dir_sizes_batch` siempre aplica un tope —a diferencia de
-			// `get_dir_size`, que con `null` calcula sin límite—, y el de por
-			// omisión son 500 ms: con eso una carpeta grande vuelve `Partial` y
-			// su tamaño quedaría corto, mostrado como si fuera el real. Un tope
-			// amplio deja que el cálculo termine (el resultado queda cacheado,
-			// así que sólo se paga una vez); el analizador vive de ese caché.
+			// `get_dir_sizes_batch` SIEMPRE aplica un tope —a diferencia de
+			// `get_dir_size`, que con `null` calcula sin límite— y con el tope
+			// amplio igual una carpeta enorme puede volver sin terminar
+			// (`Partial`/`Timeout`): su tamaño queda corto y no hay que mostrarlo
+			// como si fuera el real.
 			const results = await invoke<DirSizeResult[]>('get_dir_sizes_batch', {
 				paths,
 				timeoutMs: BATCH_TIMEOUT_MS,
 				useCache: true,
 			});
-			return new Map(paths.map((path, index) => [path, results[index]?.size ?? 0]));
+			const sizes = new Map(paths.map((path, index) => [path, results[index]?.size ?? 0]));
+
+			// Los que no terminaron se recalculan sin tope con `get_dir_size`
+			// (`null`), que sí calcula el total completo y lo deja cacheado; así
+			// el analizador nunca presenta un parcial como el tamaño exacto.
+			const unfinished = paths.filter((_, index) => {
+				const status = results[index]?.status;
+				return status !== undefined && status !== 'Complete';
+			});
+			if (unfinished.length > 0) {
+				await Promise.all(
+					unfinished.map(async (path) => {
+						const full = await invoke<DirSizeResult>('get_dir_size', {
+							path,
+							timeoutMs: null,
+						});
+						if (full?.status === 'Complete') sizes.set(path, full.size);
+					})
+				);
+			}
+
+			return sizes;
 		},
 	};
 
@@ -122,9 +142,12 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 
 	/** Entra en una subcarpeta del nivel actual. */
 	async function enter(path: string) {
-		// Dos activaciones seguidas del mismo bloque —doble Enter antes de que
-		// termine la carga— apilarían la ruta dos veces y después «subir» no
-		// movería nada. Entrar a la carpeta en la que ya se está no hace nada.
+		// Mientras un nivel carga no se entra a ningún bloque: los que se ven son
+		// los del nivel anterior, así que activar uno con el teclado apilaría una
+		// carpeta que no es hija de la actual (`['/r','/r/sub','/r/otra']`).
+		if (isLoading.value) return;
+		// Y, ya sin carga en vuelo, entrar a la carpeta en la que ya se está no
+		// hace nada: evita que un doble Enter apile la misma ruta dos veces.
 		if (path === currentPath.value) return;
 		stack.value = [...stack.value, path];
 		await loadLevel(path);
