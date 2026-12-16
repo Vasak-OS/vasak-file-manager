@@ -120,6 +120,7 @@ fileBrowser:
     cut: Cut
     openWith: Open With
     openInNewTab: Open in New Tab
+    analyzeFolder: Analyze folder
     share: Share
     delete: Delete
     addToFavorites: Add to Favorites
@@ -409,6 +410,22 @@ trash:
   emptyConfirmTitle: Empty trash?
   emptyConfirmQuestion: This permanently deletes everything in the trash. It can't be undone.
   cancel: Cancel
+diskAnalyzer:
+  up: Go up one level
+  close: Close
+  analyzing: Calculating sizes…
+  errorTitle: Could not analyze the folder
+  emptyTitle: The folder is empty
+  emptyNote: There's nothing taking up space here.
+  zeroTitle: Nothing to show
+  zeroNote: Everything in this folder takes up 0 bytes.
+  delete: Delete
+  cancel: Cancel
+  deleteConfirmTitle: Move to trash?
+  deleteConfirmQuestion: This moves the item to the trash. You can restore it from there.
+  incompleteHint: This size could not be fully calculated; it's a lower bound, not the exact total.
+  incompleteTitle: Size could not be calculated
+  incompleteNote: The calculation did not finish, so how much this folder takes up can't be shown yet.
 tabs:
   newTab: New Tab
   close: Close

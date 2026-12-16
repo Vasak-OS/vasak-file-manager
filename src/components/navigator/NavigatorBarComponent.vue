@@ -15,6 +15,7 @@ import ResizablePanelGroup from '@/components/ui/ResizablePanelGroup.vue';
 import { useWindowColumns } from '@/composables/use-window-columns';
 import { useClipboardStore } from '@/stores/runtime/clipboard';
 import { useDirSizesStore } from '@/stores/runtime/dir-sizes';
+import { useDiskAnalyzerStore } from '@/stores/runtime/disk-analyzer';
 import { useDismissalLayerStore } from '@/stores/runtime/dismissal-layer';
 import { useGlobalSearchStore } from '@/stores/runtime/global-search';
 import { useNavigatorStore } from '@/stores/runtime/navigator';
@@ -28,6 +29,7 @@ import { useUserStatsStore } from '@/stores/storage/user-stats';
 import { useWorkspacesStore } from '@/stores/storage/workspaces';
 import type { DirEntry } from '@/types/dir-entry';
 import type { Layout } from '@/types/navigator';
+import DiskAnalyzerView from '@/views/DiskAnalyzerView.vue';
 import GlobalSearchView from '@/views/GlobalSearchView.vue';
 import SettingsView from '@/views/SettingsView.vue';
 import TrashView from '@/views/TrashView.vue';
@@ -68,6 +70,7 @@ const quickViewStore = useQuickViewStore();
 const shortcutsStore = useShortcutsStore();
 const userStatsStore = useUserStatsStore();
 const trashStore = useTrashStore();
+const diskAnalyzerStore = useDiskAnalyzerStore();
 const userSettingsStore = useUserSettingsStore();
 const isSelectByPatternOpen = ref(false);
 const terminalsStore = useTerminalsStore();
@@ -114,7 +117,11 @@ const panesDirection = computed(() => (isOneColumn.value ? 'vertical' : 'horizon
 // los marca `inert`: así el Tab desde el overlay no se cuela a los paneles
 // ocultos de abajo y los lectores de pantalla no los anuncian.
 const anyOverlayOpen = computed(
-	() => globalSearchStore.isOpen || trashStore.isOpen || userSettingsStore.isOpen
+	() =>
+		globalSearchStore.isOpen ||
+		trashStore.isOpen ||
+		diskAnalyzerStore.isOpen ||
+		userSettingsStore.isOpen
 );
 
 const currentActivePath = computed(() => {
@@ -130,6 +137,7 @@ watch(
 			// Las vistas overlay no conviven: abrir la búsqueda cierra las otras.
 			trashStore.close();
 			userSettingsStore.close();
+			diskAnalyzerStore.close();
 			wasSplitViewBeforeSearch.value = isSplitView.value;
 
 			if (isSplitView.value) {
@@ -155,6 +163,7 @@ watch(
 		if (isOpen) {
 			globalSearchStore.close();
 			userSettingsStore.close();
+			diskAnalyzerStore.close();
 		}
 	}
 );
@@ -166,6 +175,19 @@ watch(
 		if (isOpen) {
 			globalSearchStore.close();
 			trashStore.close();
+			diskAnalyzerStore.close();
+		}
+	}
+);
+
+// El analizador de disco es otra vista overlay: abrirlo cierra las demás.
+watch(
+	() => diskAnalyzerStore.isOpen,
+	(isOpen) => {
+		if (isOpen) {
+			globalSearchStore.close();
+			trashStore.close();
+			userSettingsStore.close();
 		}
 	}
 );
@@ -442,9 +464,10 @@ async function handleRedoShortcut() {
 }
 
 async function handleDeleteShortcut() {
-	// Con los ajustes abiertos el overlay tapa los paneles: Supr no debe ir a la
-	// selección oculta de abajo (mandarla a la papelera es destructivo).
-	if (userSettingsStore.isOpen) return;
+	// Con los ajustes o el analizador abiertos el overlay tapa los paneles: Supr
+	// no debe ir a la selección oculta de abajo (mandarla a la papelera es
+	// destructivo). `inert` no alcanza: el atajo escucha en el documento.
+	if (userSettingsStore.isOpen || diskAnalyzerStore.isOpen) return;
 
 	const pane = getActivePaneRef();
 	if (!pane) return;
@@ -456,8 +479,8 @@ async function handleDeleteShortcut() {
 
 async function handleDeletePermanentlyShortcut() {
 	// Igual que arriba, y acá el borrado es permanente: más razón para no tocar
-	// la selección oculta mientras los ajustes tapan los paneles.
-	if (userSettingsStore.isOpen) return;
+	// la selección oculta mientras un overlay tapa los paneles.
+	if (userSettingsStore.isOpen || diskAnalyzerStore.isOpen) return;
 
 	const pane = getActivePaneRef();
 	if (!pane) return;
@@ -585,6 +608,12 @@ function callActivePaneMethod(
 		| 'zoomReset'
 	>
 ): boolean {
+	// Con el analizador abierto los paneles están tapados pero su selección sigue
+	// viva: no hay que mandarles navegación ni «abrir» desde el documento, o
+	// Enter sobre un bloque del analizador terminaría abriendo la selección
+	// oculta del navegador en vez de entrar a la carpeta del bloque.
+	if (diskAnalyzerStore.isOpen) return false;
+
 	if (dismissalLayerStore.hasLayers) return false;
 
 	const hasRekaDismissableLayers = document.querySelectorAll('[data-dismissable-layer]').length > 0;
@@ -744,6 +773,7 @@ onMounted(() => {
 					class="flex-1" @close="globalSearchStore.close()"
 					@open-entry="handleGlobalSearchOpenEntry" @update:selected-entries="handleSearchSelectionChange" />
 				<TrashView v-show="trashStore.isOpen" class="flex-1" @close="trashStore.close()" />
+				<DiskAnalyzerView v-show="diskAnalyzerStore.isOpen" class="flex-1" @close="diskAnalyzerStore.close()" />
 				<SettingsView v-show="userSettingsStore.isOpen" class="flex-1" @close="userSettingsStore.close()" />
 				<ResizablePanelGroup :direction="panesDirection" class="navigator-page__panes"
 					:inert="anyOverlayOpen">
