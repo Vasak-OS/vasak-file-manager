@@ -424,6 +424,8 @@ diskAnalyzer:
   deleteConfirmTitle: Move to trash?
   deleteConfirmQuestion: This moves the item to the trash. You can restore it from there.
   incompleteHint: This size could not be fully calculated; it's a lower bound, not the exact total.
+  incompleteTitle: Size could not be calculated
+  incompleteNote: The calculation did not finish, so how much this folder takes up can't be shown yet.
 tabs:
   newTab: New Tab
   close: Close

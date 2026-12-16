@@ -651,6 +651,42 @@ describe('analizador de disco: tamaños que volvieron sin terminar', () => {
 		expect(store.nodes.find((n) => n.name === 'otra')?.incomplete).toBeUndefined();
 	});
 
+	for (const [parcial, recalculo] of [
+		['Partial', 'Error'],
+		['Error', 'Cancelled'],
+	] as const) {
+		test(`una carpeta de tamaño 0 que no se pudo calcular (${parcial} y luego ${recalculo}) da total 0 incompleto`, async () => {
+			arbol['/z'] = [carpeta('/z', 'ilegible')];
+			responder('get_dir_sizes_batch', ({ paths }: Record<string, unknown>) =>
+				(paths as string[]).map((path) => tamano(path, 0, parcial))
+			);
+			responder('get_dir_size', ({ path }: Record<string, unknown>) =>
+				tamano(path as string, 0, recalculo)
+			);
+			const store = useDiskAnalyzerStore();
+			await store.open('/z');
+
+			expect(store.currentTotal).toBe(0);
+			expect(store.currentTotalIncomplete).toBe(true);
+			expect(store.nodes.length).toBe(1);
+			expect(store.nodes[0].size).toBe(0);
+			expect(store.nodes[0].incomplete).toBe(true);
+			expect(store.error).toBeNull();
+		});
+	}
+
+	test('una carpeta vacía de verdad da total 0 sin marca de incompleto', async () => {
+		arbol['/z'] = [carpeta('/z', 'vacia')];
+		responder('get_dir_sizes_batch', ({ paths }: Record<string, unknown>) =>
+			(paths as string[]).map((path) => tamano(path, 0, 'Complete'))
+		);
+		const store = useDiskAnalyzerStore();
+		await store.open('/z');
+
+		expect(store.currentTotal).toBe(0);
+		expect(store.currentTotalIncomplete).toBe(false);
+	});
+
 	test('si el recálculo termina, el nodo no queda marcado', async () => {
 		prepararParcial('Partial');
 		const store = useDiskAnalyzerStore();

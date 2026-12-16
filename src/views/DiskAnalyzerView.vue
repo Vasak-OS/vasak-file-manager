@@ -71,8 +71,19 @@ const visibleTiles = computed(() =>
 	)
 );
 
-/** Hay nodos pero todos ocupan 0 bytes: no es lo mismo que una carpeta vacía. */
-const allEmpty = computed(() => store.nodes.length > 0 && store.currentTotal === 0);
+/**
+ * Hay nodos pero todos ocupan 0 bytes y el cálculo sí terminó: la carpeta tiene
+ * cosas que ocupan 0 (no es lo mismo que una carpeta vacía). Si el total quedó
+ * incompleto, el 0 no es un «todo ocupa 0»: es un tamaño que no se pudo calcular.
+ */
+const allEmpty = computed(
+	() => store.nodes.length > 0 && store.currentTotal === 0 && !store.currentTotalIncomplete
+);
+
+/** Nodos con total 0 pero incompleto: no se pudo calcular, no es que ocupe 0. */
+const incompleteEmpty = computed(
+	() => store.nodes.length > 0 && store.currentTotal === 0 && store.currentTotalIncomplete
+);
 
 /**
  * El tamaño con un «≥» adelante cuando quedó incompleto: el cálculo recursivo no
@@ -235,6 +246,11 @@ async function confirmDelete() {
       <div v-else-if="allEmpty" class="absolute inset-0 flex items-center justify-center">
         <EmptyState icon="folder" icon-type="symbol"
           :title="t('diskAnalyzer.zeroTitle')" :note="t('diskAnalyzer.zeroNote')" />
+      </div>
+
+      <div v-else-if="incompleteEmpty" class="absolute inset-0 flex items-center justify-center">
+        <EmptyState icon="dialog-warning" icon-type="symbol"
+          :title="t('diskAnalyzer.incompleteTitle')" :note="t('diskAnalyzer.incompleteNote')" />
       </div>
     </div>
 

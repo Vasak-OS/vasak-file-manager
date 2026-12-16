@@ -424,6 +424,8 @@ diskAnalyzer:
   deleteConfirmTitle: ¿Mandar a la papelera?
   deleteConfirmQuestion: Esto manda el elemento a la papelera. Lo podés restaurar desde ahí.
   incompleteHint: No se pudo terminar de calcular este tamaño; es un mínimo, no el total exacto.
+  incompleteTitle: No se pudo calcular el tamaño
+  incompleteNote: El cálculo no terminó, así que todavía no se puede mostrar cuánto ocupa esta carpeta.
 tabs:
   newTab: Nueva Pestaña
   close: Cerrar
