@@ -39,6 +39,23 @@ interface DirSizeResult {
  * nivel actual, que el treemap acomoda. No recalcula tamaños: se apoya en
  * `read_dir` y `get_dir_sizes_batch`, que comparten el caché del gestor.
  */
+/**
+ * Vacía el caché de tamaños de las rutas dadas: primero el del backend —con
+ * `await`, porque la recarga pide tamaños con `useCache` y tiene que leerlo
+ * limpio— y después el caché local del navegador de carpetas, cuyo valor
+ * `Complete` se sirve sin volver a preguntar. `clearLocalCache` no vuelve a
+ * invalidar el backend (ya se hizo). No cierra sobre el estado del store, así
+ * que vive en el módulo.
+ */
+async function invalidateSizeCaches(paths: string[]) {
+	try {
+		await invoke('invalidate_dir_size_cache', { paths });
+	} catch (invalidateError) {
+		console.error('No se pudo invalidar el caché de tamaños:', invalidateError);
+	}
+	useDirSizesStore().clearLocalCache();
+}
+
 export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 	const isOpen = ref(false);
 	const isLoading = ref(false);
@@ -192,22 +209,6 @@ export const useDiskAnalyzerStore = defineStore('disk-analyzer', () => {
 	 * acá tiene que vaciar también ese caché o la carpeta de arriba muestra el
 	 * tamaño viejo. `invalidate` del store ya invalida el backend además.
 	 */
-	/**
-	 * Vacía el caché de tamaños de las rutas dadas: primero el del backend —con
-	 * `await`, porque la recarga pide tamaños con `useCache` y tiene que leerlo
-	 * limpio— y después el caché local del navegador de carpetas, cuyo valor
-	 * `Complete` se sirve sin volver a preguntar. `clearLocalCache` no vuelve a
-	 * invalidar el backend (ya se hizo).
-	 */
-	async function invalidateSizeCaches(paths: string[]) {
-		try {
-			await invoke('invalidate_dir_size_cache', { paths });
-		} catch (invalidateError) {
-			console.error('No se pudo invalidar el caché de tamaños:', invalidateError);
-		}
-		useDirSizesStore().clearLocalCache();
-	}
-
 	async function refresh() {
 		const path = currentPath.value;
 		if (!path) return;
