@@ -77,6 +77,8 @@ const DRAG_IMAGE = 'composables/file-browser/use-file-browser-drag.ts';
 const ENTRY_VIEWS = [
 	'views/filebrowser/FileBrowserGridView.vue',
 	'views/filebrowser/FileBrowserListView.vue',
+	'views/filebrowser/FileBrowserCompactListView.vue',
+	'views/filebrowser/FileBrowserGalleryView.vue',
 ];
 
 /**

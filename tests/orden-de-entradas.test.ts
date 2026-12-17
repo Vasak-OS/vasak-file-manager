@@ -254,9 +254,9 @@ describe('el componente ya no ordena por su cuenta', () => {
 	});
 
 	test('las entradas que dibuja salen del contexto, ordenadas una sola vez', () => {
-		// Las dos vistas —lista y cuadrícula— reciben el mismo arreglo que el
-		// foco y el teclado.
-		expect(COMPONENTE).toContain(':entries="ctx.entries.value"');
+		// Todas las vistas —lista, compacta, cuadrícula y galería— reciben, por
+		// `currentViewProps`, el mismo arreglo que el foco y el teclado.
+		expect(COMPONENTE).toContain('entries: ctx.entries.value');
 		expect(COMPONENTE).not.toContain('const sortedEntries');
 	});
 

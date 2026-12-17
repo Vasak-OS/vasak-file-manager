@@ -3,4 +3,4 @@
 // Copyright © 2021 - present Aleksey Hoffman. All rights reserved.
 // Copyright © 2026 - present Joaquin Decima / VasakOS / Vasak Group. All rights reserved.
 
-export type Layout = 'grid' | 'list' | 'compactList';
+export type Layout = 'grid' | 'list' | 'compactList' | 'gallery';
