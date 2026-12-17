@@ -432,7 +432,9 @@ tabs:
   closeOtherTabs: Close Other Tabs
   closeAllTabs: Close All Tabs
 listLayout: List
+compactListLayout: Compact List
 gridLayout: Grid
+galleryLayout: Gallery
 splitView: Split View
 showItems: Show Items
 menu: Menu

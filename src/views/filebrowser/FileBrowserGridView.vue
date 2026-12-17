@@ -7,7 +7,6 @@ Copyright © 2026 - present Joaquin Decima / VasakOS / Vasak Group. All rights r
 <script setup lang="ts">
 import { useI18n } from '@vasakgroup/tauri-plugin-i18n';
 import { SectionHeading, Skeleton, ThemeIcon } from '@vasakgroup/vue-libvasak';
-import { storeToRefs } from 'pinia';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue';
 import { RecycleScroller } from 'vue-virtual-scroller';
 import 'vue-virtual-scroller/dist/vue-virtual-scroller.css';
@@ -23,8 +22,8 @@ import {
 	SEPARACION_PX,
 } from '@/composables/file-browser/filas-de-cuadricula';
 import { DEFAULT_ICON_SCALE } from '@/composables/file-browser/icon-scale';
+import { preventSpaceScroll, useClipboardPaths } from '@/composables/file-browser/use-entry-view';
 import { useFileBrowserContext } from '@/composables/file-browser/use-file-browser-context';
-import { useClipboardStore } from '@/stores/runtime/clipboard';
 import { useDirItemCountsStore } from '@/stores/runtime/dir-item-counts';
 import { useDirSizesStore } from '@/stores/runtime/dir-sizes';
 import { claveSegunCantidad, interpolar } from '@/tools/interpolar';
@@ -48,30 +47,9 @@ function conEscala(base: number): number {
 	return Math.round(base * props.iconScale);
 }
 const ctx = useFileBrowserContext();
-const clipboardStore = useClipboardStore();
 const dirSizesStore = useDirSizesStore();
 const dirItemCountsStore = useDirItemCountsStore();
-const { clipboardItems, clipboardType, isToolbarSuppressed } = storeToRefs(clipboardStore);
-
-const clipboardPathsMap = computed(() => {
-	if (isToolbarSuppressed.value) {
-		return new Map<string, string>();
-	}
-
-	const map = new Map<string, string>();
-
-	for (const item of clipboardItems.value) {
-		map.set(item.path, clipboardType.value || '');
-	}
-
-	return map;
-});
-
-function handleEntryKeydown(event: KeyboardEvent): void {
-	if (event.code === 'Space') {
-		event.preventDefault();
-	}
-}
+const { clipboardPathsMap } = useClipboardPaths();
 
 function getDirSizeDisplay(entry: DirEntry): string | null {
 	const sizeInfo = dirSizesStore.getSize(entry.path);
@@ -341,7 +319,7 @@ watchEffect(() => {
           :data-in-clipboard="clipboardPathsMap.has(entry.path) || undefined"
           :data-clipboard-type="clipboardPathsMap.get(entry.path) || undefined" data-drop-target
           @mousedown="ctx.onEntryMouseDown(entry, $event)" @mouseup="ctx.onEntryMouseUp(entry, $event)"
-          @contextmenu="ctx.openEntryContextMenu(entry, $event)" @keydown="handleEntryKeydown">
+          @contextmenu="ctx.openEntryContextMenu(entry, $event)" @keydown="preventSpaceScroll">
           <div class="absolute z-3 inset-0 pointer-events-none">
             <div class="absolute inset-0 rounded-corner-m pointer-events-none opacity-0 group-data-[selected]:opacity-100 group-data-[selected]:bg-primary/12 group-data-[selected]:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-primary)_50%,transparent)] group-data-[in-clipboard]:opacity-0" />
             <div class="absolute inset-0 rounded-corner-m pointer-events-none opacity-0 group-data-[in-clipboard]:group-data-[clipboard-type='copy']:opacity-100 group-data-[in-clipboard]:group-data-[clipboard-type='copy']:bg-status-success/5 group-data-[in-clipboard]:group-data-[clipboard-type='copy']:shadow-[inset_0_0_0_2px_color-mix(in_srgb,var(--color-status-success)_40%,transparent)] group-data-[in-clipboard]:group-data-[clipboard-type='move']:opacity-100 group-data-[in-clipboard]:group-data-[clipboard-type='move']:bg-status-warning/5 group-data-[in-clipboard]:group-data-[clipboard-type='move']:shadow-[inset_0_0_0_2px_color-mix(in_srgb,var(--color-status-warning)_40%,transparent)] group-data-[selected]:group-data-[in-clipboard]:group-data-[clipboard-type='copy']:bg-status-success/10 group-data-[selected]:group-data-[in-clipboard]:group-data-[clipboard-type='copy']:shadow-[inset_0_0_0_2px_color-mix(in_srgb,var(--color-status-success)_60%,transparent)] group-data-[selected]:group-data-[in-clipboard]:group-data-[clipboard-type='move']:bg-status-warning/10 group-data-[selected]:group-data-[in-clipboard]:group-data-[clipboard-type='move']:shadow-[inset_0_0_0_2px_color-mix(in_srgb,var(--color-status-warning)_60%,transparent)]" />
@@ -393,7 +371,7 @@ watchEffect(() => {
           :data-in-clipboard="clipboardPathsMap.has(entry.path) || undefined"
           :data-clipboard-type="clipboardPathsMap.get(entry.path) || undefined"
           @mousedown="ctx.onEntryMouseDown(entry, $event)" @mouseup="ctx.onEntryMouseUp(entry, $event)"
-          @contextmenu="ctx.openEntryContextMenu(entry, $event)" @keydown="handleEntryKeydown">
+          @contextmenu="ctx.openEntryContextMenu(entry, $event)" @keydown="preventSpaceScroll">
           <div class="absolute z-3 inset-0 pointer-events-none">
             <div class="absolute inset-0 rounded-corner-m pointer-events-none opacity-0 group-data-[selected]:opacity-100 group-data-[selected]:bg-primary/30 group-data-[selected]:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-primary)_50%,transparent)] group-data-[in-clipboard]:opacity-0" />
             <div class="absolute inset-0 rounded-corner-m pointer-events-none opacity-0 group-data-[in-clipboard]:group-data-[clipboard-type='copy']:opacity-100 group-data-[in-clipboard]:group-data-[clipboard-type='copy']:bg-status-success/15 group-data-[in-clipboard]:group-data-[clipboard-type='copy']:shadow-[inset_0_0_0_2px_color-mix(in_srgb,var(--color-status-success)_40%,transparent)] group-data-[in-clipboard]:group-data-[clipboard-type='move']:opacity-100 group-data-[in-clipboard]:group-data-[clipboard-type='move']:bg-status-warning/15 group-data-[in-clipboard]:group-data-[clipboard-type='move']:shadow-[inset_0_0_0_2px_color-mix(in_srgb,var(--color-status-warning)_40%,transparent)] group-data-[selected]:group-data-[in-clipboard]:group-data-[clipboard-type='copy']:bg-status-success/10 group-data-[selected]:group-data-[in-clipboard]:group-data-[clipboard-type='copy']:shadow-[inset_0_0_0_2px_color-mix(in_srgb,var(--color-status-success)_60%,transparent)] group-data-[selected]:group-data-[in-clipboard]:group-data-[clipboard-type='move']:bg-status-warning/10 group-data-[selected]:group-data-[in-clipboard]:group-data-[clipboard-type='move']:shadow-[inset_0_0_0_2px_color-mix(in_srgb,var(--color-status-warning)_60%,transparent)]" />
@@ -445,7 +423,7 @@ watchEffect(() => {
           :data-in-clipboard="clipboardPathsMap.has(entry.path) || undefined"
           :data-clipboard-type="clipboardPathsMap.get(entry.path) || undefined"
           @mousedown="ctx.onEntryMouseDown(entry, $event)" @mouseup="ctx.onEntryMouseUp(entry, $event)"
-          @contextmenu="ctx.openEntryContextMenu(entry, $event)" @keydown="handleEntryKeydown">
+          @contextmenu="ctx.openEntryContextMenu(entry, $event)" @keydown="preventSpaceScroll">
           <VideoThumbnailComponent :entry="entry" v-slot="{ thumbnail }">
             <div class="absolute z-3 inset-0 pointer-events-none">
               <div v-if="thumbnail" class="absolute inset-0 rounded-corner-m pointer-events-none opacity-0 group-data-[selected]:opacity-100 group-data-[selected]:bg-primary/30 group-data-[selected]:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-primary)_50%,transparent)] group-data-[in-clipboard]:opacity-0" />
@@ -500,7 +478,7 @@ watchEffect(() => {
           :data-in-clipboard="clipboardPathsMap.has(entry.path) || undefined"
           :data-clipboard-type="clipboardPathsMap.get(entry.path) || undefined"
           @mousedown="ctx.onEntryMouseDown(entry, $event)" @mouseup="ctx.onEntryMouseUp(entry, $event)"
-          @contextmenu="ctx.openEntryContextMenu(entry, $event)" @keydown="handleEntryKeydown">
+          @contextmenu="ctx.openEntryContextMenu(entry, $event)" @keydown="preventSpaceScroll">
           <div class="absolute z-3 inset-0 pointer-events-none">
             <div class="absolute inset-0 rounded-corner-m pointer-events-none opacity-0 group-data-[selected]:opacity-100 group-data-[selected]:bg-primary/12 group-data-[selected]:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-primary)_50%,transparent)] group-data-[in-clipboard]:opacity-0" />
             <div class="absolute inset-0 rounded-corner-m pointer-events-none opacity-0 group-data-[in-clipboard]:group-data-[clipboard-type='copy']:opacity-100 group-data-[in-clipboard]:group-data-[clipboard-type='copy']:bg-status-success/5 group-data-[in-clipboard]:group-data-[clipboard-type='copy']:shadow-[inset_0_0_0_2px_color-mix(in_srgb,var(--color-status-success)_40%,transparent)] group-data-[in-clipboard]:group-data-[clipboard-type='move']:opacity-100 group-data-[in-clipboard]:group-data-[clipboard-type='move']:bg-status-warning/5 group-data-[in-clipboard]:group-data-[clipboard-type='move']:shadow-[inset_0_0_0_2px_color-mix(in_srgb,var(--color-status-warning)_40%,transparent)] group-data-[selected]:group-data-[in-clipboard]:group-data-[clipboard-type='copy']:bg-status-success/10 group-data-[selected]:group-data-[in-clipboard]:group-data-[clipboard-type='copy']:shadow-[inset_0_0_0_2px_color-mix(in_srgb,var(--color-status-success)_60%,transparent)] group-data-[selected]:group-data-[in-clipboard]:group-data-[clipboard-type='move']:bg-status-warning/10 group-data-[selected]:group-data-[in-clipboard]:group-data-[clipboard-type='move']:shadow-[inset_0_0_0_2px_color-mix(in_srgb,var(--color-status-warning)_60%,transparent)]" />

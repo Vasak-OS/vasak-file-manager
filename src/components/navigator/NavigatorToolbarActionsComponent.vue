@@ -25,6 +25,7 @@ import {
 import { computed, ref } from 'vue';
 import StatusCenterButton from '@/components/statuscenter/StatusCenterButton.vue';
 import { useWindowColumns } from '@/composables/use-window-columns';
+import { LAYOUT_OPTIONS } from '@/constants/navigator';
 import { useUserLayoutStore } from '@/stores/storage/user-layout';
 import type { Layout } from '@/types/navigator';
 
@@ -74,10 +75,24 @@ async function setLayout(layoutName: LayoutType) {
 	isLayoutPopoverOpen.value = false;
 }
 
-const layoutOptions = computed<SegmentedOption<LayoutType>[]>(() => [
-	{ value: 'list', label: t('listLayout'), icon: 'view-list-text' },
-	{ value: 'grid', label: t('gridLayout'), icon: 'view-grid' },
-]);
+// Las opciones salen de `LAYOUT_OPTIONS`: la misma lista que usa el contenido
+// del navegador para elegir el componente, así el menú y lo que se dibuja no
+// pueden quedar desfasados. Sumar un modo es agregarlo allá, no acá.
+const layoutOptions = computed<SegmentedOption<LayoutType>[]>(() =>
+	LAYOUT_OPTIONS.map((option) => ({
+		value: option.value,
+		label: t(option.labelKey),
+		icon: option.icon,
+	}))
+);
+
+const currentLayoutOption = computed(() =>
+	LAYOUT_OPTIONS.find((option) => option.value === currentLayout.value)
+);
+const currentLayoutIcon = computed(() => currentLayoutOption.value?.icon ?? 'view-grid');
+const currentLayoutLabel = computed(() =>
+	currentLayoutOption.value ? t(currentLayoutOption.value.labelKey) : t('gridLayout')
+);
 </script>
 
 <template>
@@ -89,8 +104,8 @@ const layoutOptions = computed<SegmentedOption<LayoutType>[]>(() => [
             <PopoverTrigger as-child>
               <ActionButton
                 label=""
-                :icon-alt="currentLayout === 'grid' ? t('gridLayout') : t('listLayout')"
-                :icon="currentLayout === 'grid' ? 'view-grid' : 'view-list-text'"
+                :icon-alt="currentLayoutLabel"
+                :icon="currentLayoutIcon"
                 variant="ghost" />
             </PopoverTrigger>
           </TooltipTrigger>
@@ -164,11 +179,9 @@ const layoutOptions = computed<SegmentedOption<LayoutType>[]>(() => [
           </DropdownMenuItem>
           <DropdownMenuSeparator />
         </template>
-        <DropdownMenuItem icon="view-list-text" toggle="radio" :checked="currentLayout === 'list'" @click="setLayout('list')">
-          {{ t('listLayout') }}
-        </DropdownMenuItem>
-        <DropdownMenuItem icon="view-grid" toggle="radio" :checked="currentLayout === 'grid'" @click="setLayout('grid')">
-          {{ t('gridLayout') }}
+        <DropdownMenuItem v-for="option in layoutOptions" :key="option.value" :icon="option.icon"
+          toggle="radio" :checked="currentLayout === option.value" @click="setLayout(option.value)">
+          {{ option.label }}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem icon="search" toggle="checkbox" :checked="props.isGlobalSearchOpen" @click="emit('toggle-global-search')">

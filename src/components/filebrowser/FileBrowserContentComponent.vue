@@ -20,7 +20,7 @@ import {
 	TooltipContent,
 	TooltipTrigger,
 } from '@vasakgroup/vue-libvasak';
-import { computed, ref } from 'vue';
+import { type Component, computed, ref } from 'vue';
 import FileBrowserError from '@/components/filebrowser/FileBrowserErrorComponent.vue';
 import FileBrowserLoading from '@/components/filebrowser/FileBrowserLoadingComponent.vue';
 import {
@@ -29,8 +29,11 @@ import {
 } from '@/composables/file-browser/list-columns';
 import { useFileBrowserContext } from '@/composables/file-browser/use-file-browser-context';
 import { useElementWidth } from '@/composables/use-element-width';
+import { DEFAULT_LAYOUT } from '@/constants/navigator';
 import type { Layout } from '@/types/navigator';
 import type { ListSortColumn } from '@/types/short';
+import FileBrowserCompactListView from '@/views/filebrowser/FileBrowserCompactListView.vue';
+import FileBrowserGalleryView from '@/views/filebrowser/FileBrowserGalleryView.vue';
 import FileBrowserGridView from '@/views/filebrowser/FileBrowserGridView.vue';
 import FileBrowserListView from '@/views/filebrowser/FileBrowserListView.vue';
 
@@ -118,11 +121,44 @@ function handleFileAreaWheel(event: WheelEvent) {
 		ctx.zoomOut();
 	}
 }
+
+/**
+ * Qué componente dibuja cada modo.
+ *
+ * Mapa en vez de la cadena de `v-if`: sumar un modo es agregar su componente a
+ * las opciones (`LAYOUT_OPTIONS`) y una entrada acá, no otra rama en la
+ * plantilla. El modo sale del store (ver `user-layout`), ya normalizado a uno
+ * conocido, así que siempre hay un componente.
+ */
+const layoutViews: Record<Layout, Component> = {
+	list: FileBrowserListView,
+	compactList: FileBrowserCompactListView,
+	grid: FileBrowserGridView,
+	gallery: FileBrowserGalleryView,
+};
+
+const currentLayout = computed<Layout>(() => props.layout ?? DEFAULT_LAYOUT);
+const currentView = computed<Component>(() => layoutViews[currentLayout.value]);
+
+// Sólo la lista completa usa las columnas; al resto no se les pasa esa prop para
+// que no se cuele como atributo suelto en la raíz de la vista.
+const currentViewProps = computed(() => {
+	const base = { entries: ctx.entries.value, iconScale: ctx.iconScale.value };
+
+	if (currentLayout.value === 'list') {
+		return { ...base, columnVisibility: effectiveColumns.value };
+	}
+
+	return base;
+});
+
+// Sólo la lista completa lleva el encabezado de columnas ordenables.
+const showListHeader = computed(() => currentLayout.value === 'list');
 </script>
 
 <template>
   <div ref="rootRef" class="relative flex min-h-0 flex-1 flex-col overflow-hidden [--file-browser-list-row-padding-y:10px] [--file-browser-list-row-padding-x:16px] [--file-browser-list-header-padding-x:16px] [--file-browser-list-header-padding-y:10px] [--file-browser-list-cell-padding-right:16px] [--file-browser-list-right-gutter:24px]" :style="{ '--file-browser-list-columns': listColumnsTemplate }">
-    <div v-if="props.layout === 'list'" class="relative pr-[var(--file-browser-list-right-gutter)] border-b border-ui-line">
+    <div v-if="showListHeader" class="relative pr-[var(--file-browser-list-right-gutter)] border-b border-ui-line">
       <div class="grid py-[var(--file-browser-list-header-padding-y)] px-[var(--file-browser-list-header-padding-x)] text-tx-muted text-label-xs font-medium [grid-template-columns:var(--file-browser-list-columns)] uppercase">
         <button type="button"
           class="flex min-w-0 items-center overflow-hidden whitespace-nowrap pr-[var(--file-browser-list-cell-padding-right)] gap-2 border-none bg-transparent text-inherit cursor-pointer uppercase hover:text-tx-main"
@@ -268,8 +304,7 @@ function handleFileAreaWheel(event: WheelEvent) {
         <div :key="ctx.currentPath.value" class="relative min-h-0 w-full flex-1 overflow-hidden" @wheel="handleFileAreaWheel">
           <div class="h-full w-full overflow-x-hidden overflow-y-auto">
             <div :ref="ctx.setEntriesContainerRef" class="min-h-full">
-              <FileBrowserGridView v-if="props.layout === 'grid'" :entries="ctx.entries.value" :icon-scale="ctx.iconScale.value" />
-              <FileBrowserListView v-else :entries="ctx.entries.value" :icon-scale="ctx.iconScale.value" :column-visibility="effectiveColumns" />
+              <component :is="currentView" v-bind="currentViewProps" />
             </div>
           </div>
         </div>

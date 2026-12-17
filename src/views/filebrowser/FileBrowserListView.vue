@@ -7,19 +7,18 @@ Copyright © 2026 - present Joaquin Decima / VasakOS / Vasak Group. All rights r
 <script setup lang="ts">
 import { useI18n } from '@vasakgroup/tauri-plugin-i18n';
 import { Skeleton, ThemeIcon } from '@vasakgroup/vue-libvasak';
-import { storeToRefs } from 'pinia';
-import { computed, ref, watchEffect } from 'vue';
-import {
-	DynamicScroller,
-	type DynamicScrollerExposed,
-	DynamicScrollerItem,
-} from 'vue-virtual-scroller';
+import { computed } from 'vue';
+import { DynamicScroller, DynamicScrollerItem } from 'vue-virtual-scroller';
 import 'vue-virtual-scroller/dist/vue-virtual-scroller.css';
 import EntryIconComponent from '@/components/icons/EntryIconComponent.vue';
 import { DEFAULT_ICON_SCALE } from '@/composables/file-browser/icon-scale';
 import type { ListColumnVisibility } from '@/composables/file-browser/list-columns';
+import {
+	preventSpaceScroll,
+	useClipboardPaths,
+	useLinearEntryScroll,
+} from '@/composables/file-browser/use-entry-view';
 import { useFileBrowserContext } from '@/composables/file-browser/use-file-browser-context';
-import { useClipboardStore } from '@/stores/runtime/clipboard';
 import { useDirItemCountsStore } from '@/stores/runtime/dir-item-counts';
 import { useDirSizesStore } from '@/stores/runtime/dir-sizes';
 import type { DirEntry } from '@/types/dir-entry';
@@ -45,28 +44,15 @@ const props = withDefaults(defineProps<Props>(), {
 const iconSize = computed(() => Math.round(16 * props.iconScale));
 
 const ctx = useFileBrowserContext();
-const clipboardStore = useClipboardStore();
 const dirSizesStore = useDirSizesStore();
 const dirItemCountsStore = useDirItemCountsStore();
-const { clipboardItems, clipboardType, isToolbarSuppressed } = storeToRefs(clipboardStore);
+const { clipboardPathsMap } = useClipboardPaths();
+// Vista lineal: desplazamiento por índice y una sola sección de una columna.
+const { setDesplazador } = useLinearEntryScroll(() => props.entries);
 
 const showItemsColumn = computed(() => props.columnVisibility.items);
 const showSizeColumn = computed(() => props.columnVisibility.size);
 const showModifiedColumn = computed(() => props.columnVisibility.modified);
-
-const clipboardPathsMap = computed(() => {
-	if (isToolbarSuppressed.value) {
-		return new Map<string, string>();
-	}
-
-	const map = new Map<string, string>();
-
-	for (const item of clipboardItems.value) {
-		map.set(item.path, clipboardType.value || '');
-	}
-
-	return map;
-});
 
 function getSizeDisplay(entry: DirEntry): string | null {
 	if (entry.is_file) {
@@ -112,54 +98,6 @@ function isDirLoadingWithProgress(entry: DirEntry): boolean {
 	const sizeInfo = dirSizesStore.getSize(entry.path);
 	return !!(sizeInfo && sizeInfo.status === 'Loading' && sizeInfo.size > 0);
 }
-
-/**
- * El desplazador, para poder llevar la vista a una fila que todavía no está
- * dibujada.
- *
- * Con la lista virtualizada, `scrollIntoView` sobre el elemento no alcanza:
- * cuando la fila está fuera de la ventana no existe en el DOM. Hay que pedirle
- * al desplazador que la ponga a la vista, y recién entonces el elemento aparece
- * y se lo puede enfocar.
- */
-/**
- * Se tipa con lo que publica la librería, recortado a lo que se usa.
- *
- * `InstanceType` no aplica: el componente está declarado como una función
- * genérica. Y la interfaz entera tampoco entra tal cual, porque lo que queda en
- * la referencia son sus campos ya desenvueltos y varios son `Ref`. El `Pick`
- * evita las dos cosas y sigue saliendo de la librería, así que el día que
- * `scrollToItem` cambie de forma lo dice el chequeo y no la ventana.
- */
-const desplazador = ref<Pick<DynamicScrollerExposed<DirEntry>, 'scrollToItem'> | null>(null);
-
-watchEffect(() => {
-	ctx.registrarDesplazamiento((path: string) => {
-		const indice = props.entries.findIndex((entrada) => entrada.path === path);
-
-		if (indice === -1) return false;
-
-		desplazador.value?.scrollToItem(indice);
-		return true;
-	});
-});
-
-/**
- * Una sola sección, de una sola columna.
- *
- * Se informa aunque sea lo que se asume por omisión: al pasar de la cuadrícula
- * a la lista hay que **reemplazar** las cuatro secciones que dejó la otra
- * vista, o las flechas seguirían moviéndose como si hubiera columnas.
- */
-watchEffect(() => {
-	ctx.registrarSeccionesVisuales([{ entradas: props.entries, columnas: 1 }]);
-});
-
-function handleEntryKeydown(event: KeyboardEvent): void {
-	if (event.code === 'Space') {
-		event.preventDefault();
-	}
-}
 </script>
 
 <template>
@@ -190,7 +128,7 @@ function handleEntryKeydown(event: KeyboardEvent): void {
          la ventana. -->
     <DynamicScroller
       :key="ctx.currentPath.value"
-      ref="desplazador"
+      :ref="setDesplazador"
       :items="props.entries"
       :min-item-size="44"
       key-field="path"
@@ -216,7 +154,7 @@ function handleEntryKeydown(event: KeyboardEvent): void {
         :data-clipboard-type="clipboardPathsMap.get(entry.path) || undefined"
         :data-drop-target="entry.is_dir || undefined" @mousedown="ctx.onEntryMouseDown(entry, $event)"
         @mouseup="ctx.onEntryMouseUp(entry, $event)" @contextmenu="ctx.openEntryContextMenu(entry, $event)"
-        @keydown="handleEntryKeydown"
+        @keydown="preventSpaceScroll"
         style="grid-template-columns: var(--file-browser-list-columns); padding: var(--file-browser-list-row-padding-y) var(--file-browser-list-row-padding-x);">
         <div class="absolute inset-0 z-0 pointer-events-none">
           <div class="absolute inset-0 pointer-events-none opacity-0 data-[in-clipboard]:data-[clipboard-type='copy']:opacity-100 data-[in-clipboard]:data-[clipboard-type='copy']:bg-status-success/5 data-[in-clipboard]:data-[clipboard-type='copy']:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-status-success)_30%,transparent),inset_3px_0_0_0_color-mix(in_srgb,var(--color-status-success)_50%,transparent)] data-[selected]:data-[in-clipboard]:data-[clipboard-type='copy']:bg-status-success/10 data-[selected]:data-[in-clipboard]:data-[clipboard-type='copy']:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-status-success)_50%,transparent),inset_3px_0_0_0_color-mix(in_srgb,var(--color-status-success)_70%,transparent)] data-[in-clipboard]:data-[clipboard-type='move']:opacity-100 data-[in-clipboard]:data-[clipboard-type='move']:bg-status-warning/5 data-[in-clipboard]:data-[clipboard-type='move']:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-status-warning)_30%,transparent),inset_3px_0_0_0_color-mix(in_srgb,var(--color-status-warning)_50%,transparent)] data-[selected]:data-[in-clipboard]:data-[clipboard-type='move']:bg-status-warning/10 data-[selected]:data-[in-clipboard]:data-[clipboard-type='move']:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-status-warning)_50%,transparent),inset_3px_0_0_0_color-mix(in_srgb,var(--color-status-warning)_70%,transparent)]" />

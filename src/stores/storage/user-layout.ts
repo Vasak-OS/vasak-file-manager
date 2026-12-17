@@ -1,10 +1,9 @@
 import { LazyStore } from '@tauri-apps/plugin-store';
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
+import { DEFAULT_LAYOUT, normalizeLayout } from '@/constants/navigator';
 import type { Layout } from '@/types/navigator';
 import { useUserPathsStore } from './user-paths';
-
-const DEFAULT_LAYOUT: Layout = 'grid';
 
 interface UserLayoutState {
 	layout: Layout;
@@ -38,8 +37,10 @@ export const useUserLayoutStore = defineStore('userLayout', () => {
 			const storedLayout = await userLayoutStorage.value?.get<Layout>('layout');
 			const storedInfoPanel = await userLayoutStorage.value?.get<boolean>('infoPanelVisible');
 
-			if (storedLayout) {
-				userLayout.value.layout = storedLayout;
+			// Un modo desconocido (de otra versión, o corrupto) cae en el de
+			// reserva en vez de quedar la vista en blanco; ver `normalizeLayout`.
+			if (storedLayout !== undefined) {
+				userLayout.value.layout = normalizeLayout(storedLayout);
 			}
 
 			if (typeof storedInfoPanel === 'boolean') {

@@ -432,7 +432,9 @@ tabs:
   closeOtherTabs: Cerrar Otras Pestañas
   closeAllTabs: Cerrar Todas las Pestañas
 listLayout: Lista
+compactListLayout: Lista Compacta
 gridLayout: Cuadrícula
+galleryLayout: Galería
 splitView: Vista Dividida
 showItems: Mostrar Elementos
 menu: Menú
