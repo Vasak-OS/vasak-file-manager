@@ -5,7 +5,6 @@ Copyright © 2026 - present Joaquin Decima / VasakOS / Vasak Group. All rights r
 -->
 
 <script setup lang="ts">
-import { storeToRefs } from 'pinia';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue';
 import { RecycleScroller } from 'vue-virtual-scroller';
 import 'vue-virtual-scroller/dist/vue-virtual-scroller.css';
@@ -20,8 +19,8 @@ import {
 	SEPARACION_PX,
 } from '@/composables/file-browser/filas-de-cuadricula';
 import { DEFAULT_ICON_SCALE } from '@/composables/file-browser/icon-scale';
+import { preventSpaceScroll, useClipboardPaths } from '@/composables/file-browser/use-entry-view';
 import { useFileBrowserContext } from '@/composables/file-browser/use-file-browser-context';
-import { useClipboardStore } from '@/stores/runtime/clipboard';
 import type { DirEntry } from '@/types/dir-entry';
 import { formatBytes } from '@/utils/byte-parser';
 import { isFontFile, isImageFile, isPdfFile, isVideoFile, needsThumbnail } from '@/utils/files';
@@ -41,28 +40,7 @@ function conEscala(base: number): number {
 }
 
 const ctx = useFileBrowserContext();
-const clipboardStore = useClipboardStore();
-const { clipboardItems, clipboardType, isToolbarSuppressed } = storeToRefs(clipboardStore);
-
-const clipboardPathsMap = computed(() => {
-	if (isToolbarSuppressed.value) {
-		return new Map<string, string>();
-	}
-
-	const map = new Map<string, string>();
-
-	for (const item of clipboardItems.value) {
-		map.set(item.path, clipboardType.value || '');
-	}
-
-	return map;
-});
-
-function handleEntryKeydown(event: KeyboardEvent): void {
-	if (event.code === 'Space') {
-		event.preventDefault();
-	}
-}
+const { clipboardPathsMap } = useClipboardPaths();
 
 // La galería es una sola cuadrícula uniforme de miniaturas grandes, sin agrupar
 // por tipo: lo que distingue cada tarjeta es la miniatura, no la sección.
@@ -176,7 +154,7 @@ watchEffect(() => {
           :data-clipboard-type="clipboardPathsMap.get(entry.path) || undefined"
           :data-drop-target="entry.is_dir || undefined"
           @mousedown="ctx.onEntryMouseDown(entry, $event)" @mouseup="ctx.onEntryMouseUp(entry, $event)"
-          @contextmenu="ctx.openEntryContextMenu(entry, $event)" @keydown="handleEntryKeydown">
+          @contextmenu="ctx.openEntryContextMenu(entry, $event)" @keydown="preventSpaceScroll">
           <div class="absolute z-3 inset-0 pointer-events-none">
             <div class="absolute inset-0 rounded-corner-m pointer-events-none opacity-0 group-data-[selected]:opacity-100 group-data-[selected]:bg-primary/30 group-data-[selected]:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-primary)_50%,transparent)] group-data-[in-clipboard]:opacity-0" />
             <div class="absolute inset-0 rounded-corner-m pointer-events-none opacity-0 group-data-[in-clipboard]:group-data-[clipboard-type='copy']:opacity-100 group-data-[in-clipboard]:group-data-[clipboard-type='copy']:bg-status-success/15 group-data-[in-clipboard]:group-data-[clipboard-type='copy']:shadow-[inset_0_0_0_2px_color-mix(in_srgb,var(--color-status-success)_40%,transparent)] group-data-[in-clipboard]:group-data-[clipboard-type='move']:opacity-100 group-data-[in-clipboard]:group-data-[clipboard-type='move']:bg-status-warning/15 group-data-[in-clipboard]:group-data-[clipboard-type='move']:shadow-[inset_0_0_0_2px_color-mix(in_srgb,var(--color-status-warning)_40%,transparent)]" />

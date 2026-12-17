@@ -199,6 +199,10 @@ describe('las dos vistas informan cómo se ven', () => {
 		join(RAIZ, 'src', 'views', 'filebrowser', 'FileBrowserListView.vue'),
 		'utf8'
 	);
+	const COMPOSABLE_LINEAL = readFileSync(
+		join(RAIZ, 'src', 'composables', 'file-browser', 'use-entry-view.ts'),
+		'utf8'
+	);
 	const REJILLA = readFileSync(
 		join(RAIZ, 'src', 'views', 'filebrowser', 'FileBrowserGridView.vue'),
 		'utf8'
@@ -208,8 +212,11 @@ describe('las dos vistas informan cómo se ven', () => {
 		// Aunque sea lo que se asume: al volver de la cuadrícula hay que
 		// reemplazar las cuatro secciones que dejó, o las flechas se mueven como
 		// si hubiera columnas.
-		expect(LISTA).toContain('columnas: 1');
-		expect(LISTA).toContain('ctx.registrarSeccionesVisuales(');
+		// La lista delega en el composable de las vistas lineales, que es quien
+		// registra la sección; se lee ahí, no se supone.
+		expect(LISTA).toContain('useLinearEntryScroll');
+		expect(COMPOSABLE_LINEAL).toContain('columnas: 1');
+		expect(COMPOSABLE_LINEAL).toContain('ctx.registrarSeccionesVisuales(');
 	});
 
 	test('la cuadrícula cuenta las columnas una sola vez y con eso dibuja', () => {
