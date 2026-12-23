@@ -22,6 +22,7 @@ export type ShortcutId =
 	| 'rename'
 	| 'escape'
 	| 'openNewTab'
+	| 'openNewWindow'
 	| 'openTerminal'
 	| 'openTerminalAdmin'
 	| 'navigateUp'

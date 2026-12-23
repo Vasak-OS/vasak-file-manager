@@ -5,6 +5,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { basename } from '@tauri-apps/api/path';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { LazyStore } from '@tauri-apps/plugin-store';
 import { useI18n } from '@vasakgroup/tauri-plugin-i18n';
 import { defineStore } from 'pinia';
@@ -476,7 +477,15 @@ export const useWorkspacesStore = defineStore('workspaces', () => {
 		}
 	}
 
+	// Sólo la ventana principal persiste y restaura el espacio de trabajo: las
+	// ventanas `fm-*` pisarían la misma clave `workspaces`.
+	const isMainWindow = () => getCurrentWindow().label === 'main';
+
 	async function loadWorkspaces() {
+		if (!isMainWindow()) {
+			return false;
+		}
+
 		try {
 			const storedWorkspacesValue = await workspacesStorage.value?.get<unknown>('workspaces');
 			const storedCurrentTabGroupIndex =
@@ -506,6 +515,10 @@ export const useWorkspacesStore = defineStore('workspaces', () => {
 	}
 
 	async function saveWorkspaces() {
+		if (!isMainWindow()) {
+			return;
+		}
+
 		try {
 			if (workspacesStorage.value && isInitialized.value) {
 				const workspacesToSave = workspaces.value.map((workspace) => ({
@@ -542,7 +555,29 @@ export const useWorkspacesStore = defineStore('workspaces', () => {
 		{ deep: true }
 	);
 
-	async function init() {
+	// Ventanas `fm-*`: arrancan con exactamente las pestañas pedidas (un grupo
+	// por ruta; o una sola home si no hay), fijadas de una vez. Pasa de 0 a N
+	// grupos en un paso, así el `watch` de `tabGroups.length` no agrega una home
+	// de más ni hay orden de carrera con `preloadDefaultTab`.
+	async function seedInitialTabGroups(paths: string[]) {
+		const workspace = currentWorkspace.value;
+
+		if (!workspace) {
+			return;
+		}
+
+		const groups: TabGroup[] = [];
+
+		for (const path of paths.length > 0 ? paths : [undefined]) {
+			groups.push([await createNewTab(path)]);
+		}
+
+		workspace.tabGroups = groups;
+		workspace.currentTabGroupIndex = 0;
+		workspace.currentTabIndex = 0;
+	}
+
+	async function init(initialPaths?: string[]) {
 		try {
 			await initStorage();
 
@@ -550,10 +585,12 @@ export const useWorkspacesStore = defineStore('workspaces', () => {
 				await migrateWorkspacesStorage(workspacesStorage.value);
 			}
 
-			const loaded = await loadWorkspaces();
+			if (!initialPaths) {
+				const loaded = await loadWorkspaces();
 
-			if (!loaded) {
-				await preloadDefaultTab();
+				if (!loaded) {
+					await preloadDefaultTab();
+				}
 			}
 
 			if (!currentWorkspace.value) {
@@ -561,6 +598,10 @@ export const useWorkspacesStore = defineStore('workspaces', () => {
 				if (firstWorkspace) {
 					firstWorkspace.isCurrent = true;
 				}
+			}
+
+			if (initialPaths) {
+				await seedInitialTabGroups(initialPaths);
 			}
 
 			if (!currentWorkspace.value?.tabGroups?.length) {

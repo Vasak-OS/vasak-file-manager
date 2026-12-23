@@ -71,6 +71,11 @@ const CONTEXT_MENU_ITEMS: ContextMenuItemConfig[] = [
 		entryTypes: ['directory'],
 	},
 	{
+		action: 'open-in-new-window',
+		selectionTypes: ['single'],
+		entryTypes: ['directory'],
+	},
+	{
 		action: 'analyze-folder',
 		selectionTypes: ['single'],
 		entryTypes: ['directory'],

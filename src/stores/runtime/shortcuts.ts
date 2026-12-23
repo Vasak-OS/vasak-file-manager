@@ -395,6 +395,10 @@ const DEFAULT_SHORTCUTS: ShortcutDefinition[] = [
 		},
 		isReadOnly: false,
 	},
+	navigatorShortcut('openNewWindow', 'shortcuts.openCurrentDirInNewWindow', {
+		ctrl: true,
+		key: 'n',
+	}),
 	navigatorShortcut('toggleSplitView', 'shortcuts.toggleSplitView', { key: 'F3' }),
 	navigatorShortcut('newFolder', 'shortcuts.createNewFolder', {
 		ctrl: true,

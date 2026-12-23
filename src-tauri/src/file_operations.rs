@@ -700,6 +700,7 @@ pub(crate) fn copy_items_impl<R: Runtime>(
     destination_path: String,
     conflict_resolution: Option<String>,
     operation_id: Option<String>,
+    label: &str,
     app: AppHandle<R>,
 ) -> FileOperationResult {
     let destination = Path::new(&destination_path);
@@ -747,8 +748,10 @@ pub(crate) fn copy_items_impl<R: Runtime>(
     let progress = CopyProgress::new(&app, &operation_id, total, total_bytes);
 
     // Undo bookkeeping: only paths we actually created are recorded, so undoing
-    // never deletes something that was already there (see `replaced_existing`).
-    let mut created: Vec<PathBuf> = Vec::new();
+    // never deletes something that was already there (see `replaced_existing`). Se
+    // guarda la identidad de cada archivo capturada ni bien se crea (no al cierre),
+    // para cerrar la ventana TOCTOU con otra ventana que lo reemplace.
+    let mut created: Vec<(PathBuf, Option<undo::FileIdentity>)> = Vec::new();
     let mut partial_undo = false;
 
     // Lo que necesita privilegios se junta y se eleva una sola vez al final: una
@@ -835,7 +838,9 @@ pub(crate) fn copy_items_impl<R: Runtime>(
                     // copy on undo would not bring it back, so leave it alone.
                     partial_undo = true;
                 } else {
-                    created.push(dest_path);
+                    // Identidad ni bien se crea: cierra el TOCTOU creación→captura.
+                    let identity = undo::FileIdentity::of(&dest_path);
+                    created.push((dest_path, identity));
                 }
             }
             Err(error) if polkit::is_permission_denied(&error) => {
@@ -869,7 +874,9 @@ pub(crate) fn copy_items_impl<R: Runtime>(
                     if item.replaced_existing {
                         partial_undo = true;
                     } else {
-                        created.push(item.dest_path);
+                        // Identidad ni bien se crea (acá, tras el cp elevado OK).
+                        let identity = undo::FileIdentity::of(&item.dest_path);
+                        created.push((item.dest_path, identity));
                     }
                 }
                 Err(error) => {
@@ -889,10 +896,11 @@ pub(crate) fn copy_items_impl<R: Runtime>(
     }
 
     undo::push(
+        label,
         "copy",
         created.len(),
         partial_undo,
-        undo::UndoAction::RemoveCreated { paths: created },
+        undo::UndoAction::remove_created_identified(created),
     );
 
     FileOperationResult {
@@ -911,6 +919,7 @@ pub(crate) fn move_items_impl<R: Runtime>(
     destination_path: String,
     conflict_resolution: Option<String>,
     operation_id: Option<String>,
+    label: &str,
     app: AppHandle<R>,
 ) -> FileOperationResult {
     let destination = Path::new(&destination_path);
@@ -962,6 +971,7 @@ pub(crate) fn move_items_impl<R: Runtime>(
     }
 
     undo::push(
+        label,
         "move",
         report.moved_pairs.len(),
         report.partial_undo,
@@ -1286,7 +1296,12 @@ fn move_paths(
 }
 
 #[tauri::command]
-pub fn rename_item(source_path: String, new_name: String) -> FileOperationResult {
+pub fn rename_item(
+    source_path: String,
+    new_name: String,
+    window: tauri::WebviewWindow,
+) -> FileOperationResult {
+    let label = window.label();
     let source = Path::new(&source_path);
 
     if !source.exists() {
@@ -1329,6 +1344,7 @@ pub fn rename_item(source_path: String, new_name: String) -> FileOperationResult
 
     let record_undo = || {
         undo::push(
+            label,
             "rename",
             1,
             false,
@@ -1395,8 +1411,8 @@ pub struct RenamePair {
 }
 
 #[tauri::command]
-pub fn rename_items(renames: Vec<RenamePair>) -> FileOperationResult {
-    rename_items_core(renames)
+pub fn rename_items(renames: Vec<RenamePair>, window: tauri::WebviewWindow) -> FileOperationResult {
+    rename_items_core(renames, window.label())
 }
 
 /// Renombra N cosas en un solo lote, cada una en el directorio de su propio
@@ -1405,7 +1421,7 @@ pub fn rename_items(renames: Vec<RenamePair>) -> FileOperationResult {
 ///
 /// Núcleo puro, sin Tauri: el renombrado es instantáneo, no lleva barra de
 /// progreso ni `operation_id`. Así se prueba sin montar Tauri.
-pub(crate) fn rename_items_core(renames: Vec<RenamePair>) -> FileOperationResult {
+pub(crate) fn rename_items_core(renames: Vec<RenamePair>, label: &str) -> FileOperationResult {
     let mut renamed_pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut failed_count: u32 = 0;
     let mut last_error: Option<String> = None;
@@ -1471,6 +1487,7 @@ pub(crate) fn rename_items_core(renames: Vec<RenamePair>) -> FileOperationResult
     // `partial` cuando hubo algún fallo.
     if !renamed_pairs.is_empty() {
         undo::push(
+            label,
             "rename",
             renamed_pairs.len(),
             failed_count > 0,
@@ -1495,11 +1512,17 @@ pub fn link_items(
     destination_path: String,
     conflict_resolution: Option<String>,
     operation_id: Option<String>,
+    window: tauri::WebviewWindow,
 ) -> FileOperationResult {
     // `operation_id` se declara sólo para aceptar el argumento que manda el
     // frontend: crear un enlace es instantáneo, no lleva seguimiento ni AppHandle.
     let _ = operation_id;
-    link_items_core(source_paths, destination_path, conflict_resolution)
+    link_items_core(
+        source_paths,
+        destination_path,
+        conflict_resolution,
+        window.label(),
+    )
 }
 
 /// Crea un enlace simbólico de cada origen dentro de `destination_path`,
@@ -1516,6 +1539,7 @@ pub(crate) fn link_items_core(
     source_paths: Vec<String>,
     destination_path: String,
     conflict_resolution: Option<String>,
+    label: &str,
 ) -> FileOperationResult {
     // Los enlaces siempre auto-renombran; el frontend manda la resolución igual.
     let _ = conflict_resolution;
@@ -1547,7 +1571,7 @@ pub(crate) fn link_items_core(
         };
     }
 
-    let mut created: Vec<PathBuf> = Vec::new();
+    let mut created: Vec<(PathBuf, Option<undo::FileIdentity>)> = Vec::new();
     let mut failed_count: u32 = 0;
     let mut last_error: Option<String> = None;
 
@@ -1585,7 +1609,11 @@ pub(crate) fn link_items_core(
         // Apunta a la ruta absoluta del origen (los `source_path` ya lo son): así
         // el enlace no queda roto si se lo abre desde otro directorio.
         match std::os::unix::fs::symlink(source, &dest_path) {
-            Ok(()) => created.push(dest_path),
+            Ok(()) => {
+                // Identidad del enlace recién creado (no se re-statea al cierre).
+                let identity = undo::FileIdentity::of(&dest_path);
+                created.push((dest_path, identity));
+            }
             Err(error) => {
                 failed_count += 1;
                 last_error = Some(error.to_string());
@@ -1600,10 +1628,11 @@ pub(crate) fn link_items_core(
     // nunca reemplaza un original, así que deshacer no puede perder datos.
     if !created.is_empty() {
         undo::push(
+            label,
             "link",
             created.len(),
             false,
-            undo::UndoAction::RemoveCreated { paths: created },
+            undo::UndoAction::remove_created_identified(created),
         );
     }
 
@@ -1624,6 +1653,7 @@ pub(crate) fn delete_items_impl<R: Runtime>(
     use_trash: bool,
     operation_id: Option<String>,
     allow_elevation: Option<bool>,
+    label: &str,
     app: AppHandle<R>,
 ) -> FileOperationResult {
     let allow_elevation = allow_elevation.unwrap_or(true);
@@ -1645,6 +1675,7 @@ pub(crate) fn delete_items_impl<R: Runtime>(
     }
 
     undo::push(
+        label,
         "delete",
         report.trashed.len(),
         false,
@@ -1831,6 +1862,25 @@ pub fn create_item(
     // copiando esa plantilla en vez de vacío. `None` o vacío = comportamiento de
     // siempre. Sólo aplica a archivos; para carpetas se ignora.
     template_path: Option<String>,
+    window: tauri::WebviewWindow,
+) -> FileOperationResult {
+    create_item_core(
+        directory_path,
+        name,
+        is_directory,
+        template_path,
+        window.label(),
+    )
+}
+
+/// Núcleo de `create_item`, sin `WebviewWindow`: la entrada de deshacer se apunta
+/// en la pila de la ventana `label`. Separado para poder probarlo sin un runtime.
+pub(crate) fn create_item_core(
+    directory_path: String,
+    name: String,
+    is_directory: bool,
+    template_path: Option<String>,
+    label: &str,
 ) -> FileOperationResult {
     let trimmed_name = name.trim();
 
@@ -1966,13 +2016,14 @@ pub fn create_item(
 
     match result {
         Ok(()) => {
+            // Identidad del ítem recién creado, en el acto (no se re-statea al cierre).
+            let identity = undo::FileIdentity::of(&dest_path);
             undo::push(
+                label,
                 "create",
                 1,
                 false,
-                undo::UndoAction::RemoveCreated {
-                    paths: vec![dest_path],
-                },
+                undo::UndoAction::remove_created_identified(vec![(dest_path, identity)]),
             );
 
             FileOperationResult {
@@ -3365,6 +3416,7 @@ mod tests {
             texto(&destino),
             None,
             Some("impl-copia-varios".to_string()),
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
 
@@ -3419,6 +3471,7 @@ mod tests {
             texto(&destino),
             None,
             None,
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
 
@@ -3445,6 +3498,7 @@ mod tests {
             texto(&destino),
             Some("replace".to_string()),
             Some("impl-copia-reemplaza".to_string()),
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
 
@@ -3477,6 +3531,7 @@ mod tests {
             texto(&destino),
             Some("skip".to_string()),
             Some("impl-copia-omite".to_string()),
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
 
@@ -3506,6 +3561,7 @@ mod tests {
             texto(&destino),
             None,
             Some("impl-copia-sin-origen".to_string()),
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
 
@@ -3534,6 +3590,7 @@ mod tests {
             texto(&dir.join("no-esta")),
             None,
             Some("impl-copia-destino-malo".to_string()),
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
         let no_es_carpeta = copy_items_impl(
@@ -3541,6 +3598,7 @@ mod tests {
             texto(&archivo),
             None,
             Some("impl-copia-destino-malo".to_string()),
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
 
@@ -3574,6 +3632,7 @@ mod tests {
             texto(&destino),
             None,
             Some("impl-copia-cancelada".to_string()),
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
 
@@ -3611,6 +3670,7 @@ mod tests {
             texto(&root),
             None,
             Some("impl-copia-cancelada-elevada".to_string()),
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
 
@@ -3645,6 +3705,7 @@ mod tests {
             texto(&root),
             None,
             Some("impl-copia-elevada".to_string()),
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
 
@@ -3682,6 +3743,7 @@ mod tests {
             texto(&destino),
             None,
             Some("impl-mueve".to_string()),
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
 
@@ -3727,6 +3789,7 @@ mod tests {
             texto(&destino),
             None,
             None,
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
 
@@ -3749,6 +3812,7 @@ mod tests {
             texto(&dir.join("no-esta")),
             None,
             None,
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
         let no_es_carpeta = move_items_impl(
@@ -3756,6 +3820,7 @@ mod tests {
             texto(&archivo),
             None,
             None,
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
 
@@ -3782,6 +3847,7 @@ mod tests {
             false,
             Some("impl-borra".to_string()),
             None,
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
 
@@ -3818,6 +3884,7 @@ mod tests {
             false,
             None,
             Some(false),
+            crate::undo::tests::ETIQUETA,
             app.handle().clone(),
         );
 
@@ -3856,11 +3923,14 @@ mod tests {
         crear_archivos(&dir, &["a.txt", "b.txt"]);
         std::fs::create_dir_all(dir.join("carpeta")).unwrap();
 
-        let resultado = rename_items_core(vec![
-            par(&dir.join("a.txt"), "uno.txt"),
-            par(&dir.join("b.txt"), "dos.txt"),
-            par(&dir.join("carpeta"), "directorio"),
-        ]);
+        let resultado = rename_items_core(
+            vec![
+                par(&dir.join("a.txt"), "uno.txt"),
+                par(&dir.join("b.txt"), "dos.txt"),
+                par(&dir.join("carpeta"), "directorio"),
+            ],
+            crate::undo::tests::ETIQUETA,
+        );
 
         assert!(resultado.success, "{:?}", resultado.error);
         assert_eq!(resultado.error, None);
@@ -3886,10 +3956,13 @@ mod tests {
         crear_archivos(&dir.join("uno"), &["a.txt"]);
         crear_archivos(&dir.join("dos"), &["b.txt"]);
 
-        let resultado = rename_items_core(vec![
-            par(&dir.join("uno/a.txt"), "x.txt"),
-            par(&dir.join("dos/b.txt"), "x.txt"),
-        ]);
+        let resultado = rename_items_core(
+            vec![
+                par(&dir.join("uno/a.txt"), "x.txt"),
+                par(&dir.join("dos/b.txt"), "x.txt"),
+            ],
+            crate::undo::tests::ETIQUETA,
+        );
 
         assert!(resultado.success, "{:?}", resultado.error);
         assert!(dir.join("uno/x.txt").exists());
@@ -3904,11 +3977,14 @@ mod tests {
         let dir = scratch("lote-origen-fantasma");
         crear_archivos(&dir, &["a.txt", "b.txt"]);
 
-        let resultado = rename_items_core(vec![
-            par(&dir.join("a.txt"), "uno.txt"),
-            par(&dir.join("fantasma.txt"), "nada.txt"),
-            par(&dir.join("b.txt"), "dos.txt"),
-        ]);
+        let resultado = rename_items_core(
+            vec![
+                par(&dir.join("a.txt"), "uno.txt"),
+                par(&dir.join("fantasma.txt"), "nada.txt"),
+                par(&dir.join("b.txt"), "dos.txt"),
+            ],
+            crate::undo::tests::ETIQUETA,
+        );
 
         assert!(!resultado.success);
         assert_eq!(resultado.copied_count, Some(2));
@@ -3928,10 +4004,13 @@ mod tests {
         let dir = scratch("lote-destino-existe");
         crear_archivos(&dir, &["a.txt", "b.txt", "ocupado.txt"]);
 
-        let resultado = rename_items_core(vec![
-            par(&dir.join("a.txt"), "ocupado.txt"),
-            par(&dir.join("b.txt"), "libre.txt"),
-        ]);
+        let resultado = rename_items_core(
+            vec![
+                par(&dir.join("a.txt"), "ocupado.txt"),
+                par(&dir.join("b.txt"), "libre.txt"),
+            ],
+            crate::undo::tests::ETIQUETA,
+        );
 
         assert!(!resultado.success);
         assert_eq!(resultado.copied_count, Some(1));
@@ -3956,7 +4035,10 @@ mod tests {
         let dir = scratch("lote-mismo-nombre");
         crear_archivos(&dir, &["a.txt"]);
 
-        let resultado = rename_items_core(vec![par(&dir.join("a.txt"), "a.txt")]);
+        let resultado = rename_items_core(
+            vec![par(&dir.join("a.txt"), "a.txt")],
+            crate::undo::tests::ETIQUETA,
+        );
 
         assert!(resultado.success, "{:?}", resultado.error);
         assert_eq!(resultado.failed_count, Some(0));
@@ -3967,14 +4049,14 @@ mod tests {
     #[test]
     fn un_lote_vacio_sale_bien_y_no_apila_nada_para_deshacer() {
         let _pilas = pilas();
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
-        let resultado = rename_items_core(Vec::new());
+        let resultado = rename_items_core(Vec::new(), crate::undo::tests::ETIQUETA);
 
         assert!(resultado.success);
         assert_eq!(resultado.copied_count, Some(0));
         assert_eq!(resultado.failed_count, Some(0));
-        assert!(crate::undo::get_undo_info().is_none());
+        assert!(crate::undo::tests::get_undo_info().is_none());
     }
 
     #[test]
@@ -3982,23 +4064,26 @@ mod tests {
         let _pilas = pilas();
         let dir = scratch("lote-una-entrada");
         crear_archivos(&dir, &["a.txt", "b.txt", "c.txt"]);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
-        let resultado = rename_items_core(vec![
-            par(&dir.join("a.txt"), "uno.txt"),
-            par(&dir.join("b.txt"), "dos.txt"),
-            par(&dir.join("c.txt"), "tres.txt"),
-        ]);
+        let resultado = rename_items_core(
+            vec![
+                par(&dir.join("a.txt"), "uno.txt"),
+                par(&dir.join("b.txt"), "dos.txt"),
+                par(&dir.join("c.txt"), "tres.txt"),
+            ],
+            crate::undo::tests::ETIQUETA,
+        );
         assert!(resultado.success, "{:?}", resultado.error);
 
         // Una entrada para los tres, no tres entradas.
-        let info = crate::undo::get_undo_info().expect("el lote tiene que poder deshacerse");
+        let info = crate::undo::tests::get_undo_info().expect("el lote tiene que poder deshacerse");
         assert_eq!(info.kind, "rename");
         assert_eq!(info.item_count, 3);
         assert!(!info.partial);
 
         // Un solo deshacer devuelve los tres nombres.
-        let deshecho = crate::undo::undo_last_operation();
+        let deshecho = crate::undo::tests::undo_last_operation();
         assert!(deshecho.success, "{:?}", deshecho.error);
         assert_eq!(deshecho.undone_count, 3);
         for viejo in ["a.txt", "b.txt", "c.txt"] {
@@ -4008,8 +4093,8 @@ mod tests {
             assert!(!dir.join(nuevo).exists(), "{nuevo} no debería seguir");
         }
         // Y no quedó otra entrada debajo.
-        assert!(crate::undo::get_undo_info().is_none());
-        crate::undo::clear_undo_history();
+        assert!(crate::undo::tests::get_undo_info().is_none());
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4018,20 +4103,24 @@ mod tests {
         let _pilas = pilas();
         let dir = scratch("lote-parcial");
         crear_archivos(&dir, &["a.txt", "b.txt", "ocupado.txt"]);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
-        let resultado = rename_items_core(vec![
-            par(&dir.join("a.txt"), "uno.txt"),
-            par(&dir.join("b.txt"), "ocupado.txt"),
-        ]);
+        let resultado = rename_items_core(
+            vec![
+                par(&dir.join("a.txt"), "uno.txt"),
+                par(&dir.join("b.txt"), "ocupado.txt"),
+            ],
+            crate::undo::tests::ETIQUETA,
+        );
         assert!(!resultado.success);
 
-        let info = crate::undo::get_undo_info().expect("lo renombrado tiene que poder deshacerse");
+        let info =
+            crate::undo::tests::get_undo_info().expect("lo renombrado tiene que poder deshacerse");
         assert_eq!(info.kind, "rename");
         assert_eq!(info.item_count, 1);
         assert!(info.partial);
 
-        let deshecho = crate::undo::undo_last_operation();
+        let deshecho = crate::undo::tests::undo_last_operation();
         assert!(deshecho.success, "{:?}", deshecho.error);
         assert!(dir.join("a.txt").exists());
         assert!(!dir.join("uno.txt").exists());
@@ -4041,7 +4130,7 @@ mod tests {
             std::fs::read(dir.join("ocupado.txt")).unwrap(),
             b"ocupado.txt"
         );
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4049,26 +4138,32 @@ mod tests {
     fn si_no_se_renombro_nada_no_se_apila_nada() {
         let _pilas = pilas();
         let dir = scratch("lote-todo-falla");
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
-        let resultado = rename_items_core(vec![
-            par(&dir.join("fantasma.txt"), "x.txt"),
-            par(&dir.join("otro-fantasma.txt"), "y.txt"),
-        ]);
+        let resultado = rename_items_core(
+            vec![
+                par(&dir.join("fantasma.txt"), "x.txt"),
+                par(&dir.join("otro-fantasma.txt"), "y.txt"),
+            ],
+            crate::undo::tests::ETIQUETA,
+        );
 
         assert!(!resultado.success);
         assert_eq!(resultado.copied_count, Some(0));
         assert_eq!(resultado.failed_count, Some(2));
-        assert!(crate::undo::get_undo_info().is_none());
+        assert!(crate::undo::tests::get_undo_info().is_none());
         cleanup(&dir);
     }
 
     #[test]
     fn la_raiz_no_tiene_carpeta_padre_y_cuenta_como_fallo_sin_tocar_nada() {
         let _pilas = pilas();
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
-        let resultado = rename_items_core(vec![par(Path::new("/"), "otra")]);
+        let resultado = rename_items_core(
+            vec![par(Path::new("/"), "otra")],
+            crate::undo::tests::ETIQUETA,
+        );
 
         assert!(!resultado.success);
         assert_eq!(resultado.failed_count, Some(1));
@@ -4077,7 +4172,7 @@ mod tests {
             resultado.error.as_deref(),
             Some("Cannot determine parent directory")
         );
-        assert!(crate::undo::get_undo_info().is_none());
+        assert!(crate::undo::tests::get_undo_info().is_none());
     }
 
     #[test]
@@ -4086,13 +4181,16 @@ mod tests {
         let dir = scratch("lote-error-de-disco");
         crear_archivos(&dir, &["a.txt", "b.txt"]);
         let log = install_refusing(&dir, 126);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         // La subcarpeta del destino no existe: falla `rename`, pero no por permisos.
-        let resultado = rename_items_core(vec![
-            par(&dir.join("a.txt"), "no-existe/uno.txt"),
-            par(&dir.join("b.txt"), "dos.txt"),
-        ]);
+        let resultado = rename_items_core(
+            vec![
+                par(&dir.join("a.txt"), "no-existe/uno.txt"),
+                par(&dir.join("b.txt"), "dos.txt"),
+            ],
+            crate::undo::tests::ETIQUETA,
+        );
 
         assert!(!resultado.success);
         assert_eq!(resultado.copied_count, Some(1));
@@ -4101,23 +4199,26 @@ mod tests {
         assert!(dir.join("a.txt").exists());
         assert!(dir.join("dos.txt").exists());
         assert_eq!(invocations(&log), Vec::<String>::new());
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
     #[test]
-    fn el_comando_rename_items_delega_en_el_nucleo() {
+    fn el_nucleo_de_renombrar_apunta_la_entrada_en_la_pila_de_su_ventana() {
         let _pilas = pilas();
         let dir = scratch("lote-comando");
         crear_archivos(&dir, &["a.txt"]);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
-        let resultado = rename_items(vec![par(&dir.join("a.txt"), "uno.txt")]);
+        let resultado = rename_items_core(
+            vec![par(&dir.join("a.txt"), "uno.txt")],
+            crate::undo::tests::ETIQUETA,
+        );
 
         assert!(resultado.success, "{:?}", resultado.error);
         assert!(dir.join("uno.txt").exists());
-        assert_eq!(crate::undo::get_undo_info().unwrap().item_count, 1);
-        crate::undo::clear_undo_history();
+        assert_eq!(crate::undo::tests::get_undo_info().unwrap().item_count, 1);
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4144,12 +4245,15 @@ mod tests {
         crear_archivos(&root, &["a.txt", "b.txt"]);
         make_read_only(&root);
         let log = install_authorizing(&dir, &root);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
-        let resultado = rename_items_core(vec![
-            par(&root.join("a.txt"), "uno.txt"),
-            par(&root.join("b.txt"), "dos.txt"),
-        ]);
+        let resultado = rename_items_core(
+            vec![
+                par(&root.join("a.txt"), "uno.txt"),
+                par(&root.join("b.txt"), "dos.txt"),
+            ],
+            crate::undo::tests::ETIQUETA,
+        );
 
         assert!(resultado.success, "{:?}", resultado.error);
         assert_eq!(resultado.copied_count, Some(2));
@@ -4157,8 +4261,8 @@ mod tests {
         assert!(root.join("uno.txt").exists());
         assert!(root.join("dos.txt").exists());
         // Lo renombrado con elevación también se puede deshacer en bloque.
-        assert_eq!(crate::undo::get_undo_info().unwrap().item_count, 2);
-        crate::undo::clear_undo_history();
+        assert_eq!(crate::undo::tests::get_undo_info().unwrap().item_count, 2);
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4174,9 +4278,12 @@ mod tests {
         crear_archivos(&root, &["a.txt"]);
         make_read_only(&root);
         let log = install_refusing(&dir, 126);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
-        let resultado = rename_items_core(vec![par(&root.join("a.txt"), "uno.txt")]);
+        let resultado = rename_items_core(
+            vec![par(&root.join("a.txt"), "uno.txt")],
+            crate::undo::tests::ETIQUETA,
+        );
 
         assert!(!resultado.success);
         assert_eq!(resultado.copied_count, Some(0));
@@ -4185,7 +4292,7 @@ mod tests {
         assert_eq!(invocations(&log).len(), 1);
         assert!(root.join("a.txt").exists());
         assert!(!root.join("uno.txt").exists());
-        assert!(crate::undo::get_undo_info().is_none());
+        assert!(crate::undo::tests::get_undo_info().is_none());
         cleanup(&dir);
     }
 
@@ -4212,6 +4319,7 @@ mod tests {
             origenes.iter().map(|o| texto(o)).collect(),
             texto(destino),
             None,
+            crate::undo::tests::ETIQUETA,
         )
     }
 
@@ -4230,7 +4338,7 @@ mod tests {
         let _pilas = pilas();
         let dir = scratch("enlace-uno");
         let (origen, destino) = origen_y_destino(&dir, &["a.txt"]);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         let resultado = enlazar(&[&origen.join("a.txt")], &destino);
 
@@ -4244,7 +4352,7 @@ mod tests {
         assert!(apunta_a(&destino.join("a.txt")).is_absolute());
         // Y se lee lo mismo que en el origen.
         assert_eq!(std::fs::read(destino.join("a.txt")).unwrap(), b"a.txt");
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4253,7 +4361,7 @@ mod tests {
         let _pilas = pilas();
         let dir = scratch("enlace-varios");
         let (origen, destino) = origen_y_destino(&dir, &["a.txt", "b.txt", "c.txt"]);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         let resultado = enlazar(
             &[
@@ -4270,7 +4378,7 @@ mod tests {
         for nombre in ["a.txt", "b.txt", "c.txt"] {
             assert_eq!(apunta_a(&destino.join(nombre)), origen.join(nombre));
         }
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4281,7 +4389,7 @@ mod tests {
         let (origen, destino) = origen_y_destino(&dir, &[]);
         std::fs::create_dir_all(origen.join("docs")).unwrap();
         std::fs::write(origen.join("docs/nota.txt"), b"nota").unwrap();
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         let resultado = enlazar(&[&origen.join("docs")], &destino);
 
@@ -4294,7 +4402,7 @@ mod tests {
             std::fs::read(destino.join("docs/nota.txt")).unwrap(),
             b"nota"
         );
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4304,7 +4412,7 @@ mod tests {
         let dir = scratch("enlace-colision");
         let (origen, destino) = origen_y_destino(&dir, &["a.txt"]);
         std::fs::write(destino.join("a.txt"), b"lo que ya estaba").unwrap();
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         let resultado = enlazar(&[&origen.join("a.txt")], &destino);
 
@@ -4321,7 +4429,7 @@ mod tests {
         );
         // El enlace quedó con otro nombre.
         assert_eq!(apunta_a(&destino.join("a (1).txt")), origen.join("a.txt"));
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4330,14 +4438,14 @@ mod tests {
         let _pilas = pilas();
         let dir = scratch("enlace-repetido");
         let (origen, destino) = origen_y_destino(&dir, &["a.txt"]);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         assert!(enlazar(&[&origen.join("a.txt")], &destino).success);
         assert!(enlazar(&[&origen.join("a.txt")], &destino).success);
 
         assert_eq!(apunta_a(&destino.join("a.txt")), origen.join("a.txt"));
         assert_eq!(apunta_a(&destino.join("a (1).txt")), origen.join("a.txt"));
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4350,7 +4458,7 @@ mod tests {
         std::fs::create_dir_all(origen.join("dos")).unwrap();
         crear_archivos(&origen.join("uno"), &["x.txt"]);
         crear_archivos(&origen.join("dos"), &["x.txt"]);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         let resultado = enlazar(
             &[&origen.join("uno/x.txt"), &origen.join("dos/x.txt")],
@@ -4364,7 +4472,7 @@ mod tests {
             apunta_a(&destino.join("x (1).txt")),
             origen.join("dos/x.txt")
         );
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4374,13 +4482,14 @@ mod tests {
         let dir = scratch("enlace-ignora-resolucion");
         let (origen, destino) = origen_y_destino(&dir, &["a.txt"]);
         std::fs::write(destino.join("a.txt"), b"intacto").unwrap();
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         for resolucion in ["replace", "skip", "auto-rename"] {
             let resultado = link_items_core(
                 vec![texto(&origen.join("a.txt"))],
                 texto(&destino),
                 Some(resolucion.to_string()),
+                crate::undo::tests::ETIQUETA,
             );
             assert!(resultado.success, "{resolucion}: {:?}", resultado.error);
             assert_eq!(resultado.copied_count, Some(1), "{resolucion}");
@@ -4392,7 +4501,7 @@ mod tests {
         for nombre in ["a (1).txt", "a (2).txt", "a (3).txt"] {
             assert_eq!(apunta_a(&destino.join(nombre)), origen.join("a.txt"));
         }
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4401,7 +4510,7 @@ mod tests {
         let _pilas = pilas();
         let dir = scratch("enlace-origen-fantasma");
         let (origen, destino) = origen_y_destino(&dir, &["a.txt", "b.txt"]);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         let resultado = enlazar(
             &[
@@ -4422,9 +4531,10 @@ mod tests {
         assert_eq!(apunta_a(&destino.join("b.txt")), origen.join("b.txt"));
         assert!(std::fs::symlink_metadata(destino.join("fantasma.txt")).is_err());
         // Lo enlazado igual se puede deshacer, y la entrada cuenta sólo lo creado.
-        let info = crate::undo::get_undo_info().expect("lo enlazado tiene que poder deshacerse");
+        let info =
+            crate::undo::tests::get_undo_info().expect("lo enlazado tiene que poder deshacerse");
         assert_eq!(info.item_count, 2);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4433,7 +4543,7 @@ mod tests {
         let _pilas = pilas();
         let dir = scratch("enlace-raiz");
         let (_origen, destino) = origen_y_destino(&dir, &[]);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         let resultado = enlazar(&[Path::new("/")], &destino);
 
@@ -4442,7 +4552,7 @@ mod tests {
         assert_eq!(resultado.failed_count, Some(1));
         assert!(resultado.error.unwrap().contains("Invalid source path"));
         assert_eq!(std::fs::read_dir(&destino).unwrap().count(), 0);
-        assert!(crate::undo::get_undo_info().is_none());
+        assert!(crate::undo::tests::get_undo_info().is_none());
         cleanup(&dir);
     }
 
@@ -4451,7 +4561,7 @@ mod tests {
         let _pilas = pilas();
         let dir = scratch("enlace-origen-relativo");
         let (_origen, destino) = origen_y_destino(&dir, &[]);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         // «Cargo.toml» existe relativo al directorio de las pruebas: sin el
         // chequeo, el origen pasaba por válido y el enlace quedaba apuntando a
@@ -4464,7 +4574,7 @@ mod tests {
         let error = resultado.error.unwrap();
         assert!(error.contains("Source path must be absolute"), "{error}");
         assert_eq!(std::fs::read_dir(&destino).unwrap().count(), 0);
-        assert!(crate::undo::get_undo_info().is_none());
+        assert!(crate::undo::tests::get_undo_info().is_none());
         cleanup(&dir);
     }
 
@@ -4473,7 +4583,7 @@ mod tests {
         let _pilas = pilas();
         let dir = scratch("enlace-relativo-y-absoluto");
         let (origen, destino) = origen_y_destino(&dir, &["b.txt"]);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         let resultado = enlazar(&[Path::new("Cargo.toml"), &origen.join("b.txt")], &destino);
 
@@ -4487,9 +4597,10 @@ mod tests {
         assert_eq!(apunta_a(&destino.join("b.txt")), origen.join("b.txt"));
         assert!(std::fs::symlink_metadata(destino.join("Cargo.toml")).is_err());
         // Lo enlazado igual se puede deshacer.
-        let info = crate::undo::get_undo_info().expect("lo enlazado tiene que poder deshacerse");
+        let info =
+            crate::undo::tests::get_undo_info().expect("lo enlazado tiene que poder deshacerse");
         assert_eq!(info.item_count, 1);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4502,7 +4613,7 @@ mod tests {
         let colgante = dir.join("no-existe-en-ningun-lado");
         std::os::unix::fs::symlink(&colgante, destino.join("a.txt")).unwrap();
         assert!(!destino.join("a.txt").exists());
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         let resultado = enlazar(&[&origen.join("a.txt")], &destino);
 
@@ -4512,7 +4623,7 @@ mod tests {
         assert_eq!(apunta_a(&destino.join("a (1).txt")), origen.join("a.txt"));
         // ...y el enlace colgante que ya estaba queda como estaba.
         assert_eq!(apunta_a(&destino.join("a.txt")), colgante);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4521,7 +4632,7 @@ mod tests {
         let _pilas = pilas();
         let dir = scratch("enlace-destino-fantasma");
         let (origen, _destino) = origen_y_destino(&dir, &["a.txt"]);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         let resultado = enlazar(&[&origen.join("a.txt")], &dir.join("no-existe"));
 
@@ -4532,7 +4643,7 @@ mod tests {
             .contains("Destination path does not exist"));
         assert_eq!(resultado.copied_count, None);
         assert!(!dir.join("no-existe").exists());
-        assert!(crate::undo::get_undo_info().is_none());
+        assert!(crate::undo::tests::get_undo_info().is_none());
         cleanup(&dir);
     }
 
@@ -4542,7 +4653,7 @@ mod tests {
         let dir = scratch("enlace-destino-archivo");
         let (origen, _destino) = origen_y_destino(&dir, &["a.txt"]);
         std::fs::write(dir.join("suelto.txt"), b"x").unwrap();
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         let resultado = enlazar(&[&origen.join("a.txt")], &dir.join("suelto.txt"));
 
@@ -4553,7 +4664,7 @@ mod tests {
             .contains("Destination is not a directory"));
         assert_eq!(resultado.copied_count, None);
         assert_eq!(std::fs::read(dir.join("suelto.txt")).unwrap(), b"x");
-        assert!(crate::undo::get_undo_info().is_none());
+        assert!(crate::undo::tests::get_undo_info().is_none());
         cleanup(&dir);
     }
 
@@ -4566,7 +4677,7 @@ mod tests {
         let dir = scratch("enlace-sin-permiso");
         let (origen, destino) = origen_y_destino(&dir, &["a.txt"]);
         make_read_only(&destino);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         let resultado = enlazar(&[&origen.join("a.txt")], &destino);
 
@@ -4574,28 +4685,28 @@ mod tests {
         assert_eq!(resultado.copied_count, Some(0));
         assert_eq!(resultado.failed_count, Some(1));
         assert!(resultado.error.is_some());
-        assert!(crate::undo::get_undo_info().is_none());
+        assert!(crate::undo::tests::get_undo_info().is_none());
         cleanup(&dir);
     }
 
     #[test]
-    fn el_comando_acepta_el_id_de_operacion_que_manda_la_ventana_y_enlaza_igual() {
+    fn el_nucleo_de_enlazar_apunta_la_entrada_en_la_pila_de_su_ventana() {
         let _pilas = pilas();
         let dir = scratch("enlace-comando");
         let (origen, destino) = origen_y_destino(&dir, &["a.txt"]);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
-        let resultado = link_items(
+        let resultado = link_items_core(
             vec![texto(&origen.join("a.txt"))],
             texto(&destino),
             Some("auto-rename".to_string()),
-            Some("op-1".to_string()),
+            crate::undo::tests::ETIQUETA,
         );
 
         assert!(resultado.success, "{:?}", resultado.error);
         assert_eq!(resultado.copied_count, Some(1));
         assert_eq!(apunta_a(&destino.join("a.txt")), origen.join("a.txt"));
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4604,7 +4715,7 @@ mod tests {
         let _pilas = pilas();
         let dir = scratch("enlace-una-entrada");
         let (origen, destino) = origen_y_destino(&dir, &["a.txt", "b.txt", "c.txt"]);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         let resultado = enlazar(
             &[
@@ -4617,11 +4728,12 @@ mod tests {
         assert!(resultado.success, "{:?}", resultado.error);
 
         // Una entrada para los tres, de tipo «link», no parcial.
-        let info = crate::undo::get_undo_info().expect("lo enlazado tiene que poder deshacerse");
+        let info =
+            crate::undo::tests::get_undo_info().expect("lo enlazado tiene que poder deshacerse");
         assert_eq!(info.kind, "link");
         assert_eq!(info.item_count, 3);
         assert!(!info.partial);
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4634,7 +4746,7 @@ mod tests {
         let (origen, destino) = origen_y_destino(&dir, &["a.txt", "b.txt"]);
         std::fs::create_dir_all(origen.join("docs")).unwrap();
         std::fs::write(origen.join("docs/nota.txt"), b"nota").unwrap();
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
 
         let resultado = enlazar(
             &[
@@ -4649,7 +4761,7 @@ mod tests {
 
         // Deshacer manda los enlaces a una papelera de prueba, no a la de verdad.
         let papelera = crate::undo::tests::PapeleraTemporal::nueva(&datos);
-        let deshecho = crate::undo::undo_last_operation();
+        let deshecho = crate::undo::tests::undo_last_operation();
         drop(papelera);
 
         assert!(deshecho.success, "{:?}", deshecho.error);
@@ -4671,9 +4783,9 @@ mod tests {
             b"nota"
         );
         // La entrada se consumió y quedó disponible para rehacer.
-        assert!(crate::undo::get_undo_info().is_none());
-        assert_eq!(crate::undo::get_redo_info().unwrap().kind, "link");
-        crate::undo::clear_undo_history();
+        assert!(crate::undo::tests::get_undo_info().is_none());
+        assert_eq!(crate::undo::tests::get_redo_info().unwrap().kind, "link");
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4686,11 +4798,12 @@ mod tests {
         let destino = dir.join("destino");
         std::fs::create_dir_all(&destino).unwrap();
 
-        let result = create_item(
+        let result = create_item_core(
             destino.to_string_lossy().into_owned(),
             "Informe.odt".to_string(),
             false,
             Some(plantilla.to_string_lossy().into_owned()),
+            crate::undo::tests::ETIQUETA,
         );
 
         assert!(result.success, "{:?}", result.error);
@@ -4703,18 +4816,19 @@ mod tests {
             std::fs::read(&plantilla).unwrap(),
             b"contenido de la plantilla"
         );
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
     #[test]
     fn una_plantilla_inexistente_da_error_y_no_crea_nada() {
         let dir = scratch("plantilla-falta");
-        let result = create_item(
+        let result = create_item_core(
             dir.to_string_lossy().into_owned(),
             "Informe.odt".to_string(),
             false,
             Some(dir.join("no-esta.odt").to_string_lossy().into_owned()),
+            crate::undo::tests::ETIQUETA,
         );
 
         assert!(!result.success);
@@ -4732,11 +4846,12 @@ mod tests {
         let carpeta = dir.join("una-carpeta");
         std::fs::create_dir_all(&carpeta).unwrap();
 
-        let result = create_item(
+        let result = create_item_core(
             dir.to_string_lossy().into_owned(),
             "Informe.odt".to_string(),
             false,
             Some(carpeta.to_string_lossy().into_owned()),
+            crate::undo::tests::ETIQUETA,
         );
 
         assert!(!result.success);
@@ -4749,16 +4864,17 @@ mod tests {
         let _pilas = pilas();
         let dir = scratch("plantilla-vacia");
         for (nombre, plantilla) in [("a.txt", None), ("b.txt", Some(String::new()))] {
-            let result = create_item(
+            let result = create_item_core(
                 dir.to_string_lossy().into_owned(),
                 nombre.to_string(),
                 false,
                 plantilla,
+                crate::undo::tests::ETIQUETA,
             );
             assert!(result.success, "{:?}", result.error);
             assert_eq!(std::fs::read(dir.join(nombre)).unwrap(), b"");
         }
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4769,11 +4885,12 @@ mod tests {
         std::fs::write(&plantilla, b"plantilla").unwrap();
         std::fs::write(dir.join("Informe.txt"), b"el de antes").unwrap();
 
-        let result = create_item(
+        let result = create_item_core(
             dir.to_string_lossy().into_owned(),
             "Informe.txt".to_string(),
             false,
             Some(plantilla.to_string_lossy().into_owned()),
+            crate::undo::tests::ETIQUETA,
         );
 
         assert!(!result.success);
@@ -4791,16 +4908,17 @@ mod tests {
         let plantilla = dir.join("Plantilla.txt");
         std::fs::write(&plantilla, b"plantilla").unwrap();
 
-        let result = create_item(
+        let result = create_item_core(
             dir.to_string_lossy().into_owned(),
             "nueva".to_string(),
             true,
             Some(plantilla.to_string_lossy().into_owned()),
+            crate::undo::tests::ETIQUETA,
         );
 
         assert!(result.success, "{:?}", result.error);
         assert!(dir.join("nueva").is_dir());
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
     }
 
@@ -4814,11 +4932,12 @@ mod tests {
         std::fs::write(&plantilla, b"no debe filtrarse").unwrap();
         std::os::unix::fs::symlink(&testigo, dir.join("Informe.txt")).unwrap();
 
-        let result = create_item(
+        let result = create_item_core(
             dir.to_string_lossy().into_owned(),
             "Informe.txt".to_string(),
             false,
             Some(plantilla.to_string_lossy().into_owned()),
+            crate::undo::tests::ETIQUETA,
         );
 
         assert!(!result.success);
@@ -4904,11 +5023,12 @@ mod tests {
         let plantilla = dir.join(" Plantilla con espacio.txt ");
         std::fs::write(&plantilla, b"con espacios al borde").unwrap();
 
-        let result = create_item(
+        let result = create_item_core(
             dir.to_string_lossy().into_owned(),
             "Informe.txt".to_string(),
             false,
             Some(plantilla.to_string_lossy().into_owned()),
+            crate::undo::tests::ETIQUETA,
         );
 
         assert!(result.success, "{:?}", result.error);
@@ -4916,8 +5036,82 @@ mod tests {
             std::fs::read(dir.join("Informe.txt")).unwrap(),
             b"con espacios al borde"
         );
-        crate::undo::clear_undo_history();
+        crate::undo::tests::clear_undo_history();
         cleanup(&dir);
+    }
+
+    /// La entrada de deshacer de una creación lleva la identidad del archivo que la
+    /// operación creó: si otra ventana lo reemplaza por otro inodo, deshacer lo
+    /// salta en vez de borrar el ajeno.
+    #[test]
+    fn deshacer_una_creacion_no_borra_el_archivo_que_otra_ventana_puso_en_su_lugar() {
+        let _pilas = pilas();
+        crate::undo::tests::clear_undo_history();
+        let raiz = scratch("creacion-identidad");
+        let datos = raiz.join("datos");
+        std::fs::create_dir_all(&datos).unwrap();
+        let dir = raiz.join("carpeta");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let result = create_item_core(
+            dir.to_string_lossy().into_owned(),
+            "nuevo.txt".to_string(),
+            false,
+            None,
+            crate::undo::tests::ETIQUETA,
+        );
+        assert!(result.success, "{:?}", result.error);
+        let creado = dir.join("nuevo.txt");
+
+        // Otra ventana lo cambia por otro archivo (otro inodo) en la misma ruta.
+        let aparte = dir.join("nuevo.otro");
+        std::fs::write(&aparte, b"de otra ventana").unwrap();
+        std::fs::rename(&aparte, &creado).unwrap();
+
+        let _papelera = crate::undo::tests::PapeleraTemporal::nueva(&datos);
+        let paso = crate::undo::tests::undo_last_operation();
+        drop(_papelera);
+
+        assert!(
+            !paso.success,
+            "no se deshizo nada: en la ruta hay otro archivo"
+        );
+        assert!(paso.error.is_some(), "la UI necesita el motivo");
+        assert_eq!(std::fs::read(&creado).unwrap(), b"de otra ventana");
+
+        crate::undo::tests::clear_undo_history();
+        cleanup(&raiz);
+    }
+
+    /// El caso normal sigue andando: sin intromisión, deshacer la creación la quita.
+    #[test]
+    fn deshacer_una_creacion_sin_intromision_quita_lo_creado() {
+        let _pilas = pilas();
+        crate::undo::tests::clear_undo_history();
+        let raiz = scratch("creacion-identidad-ok");
+        let datos = raiz.join("datos");
+        std::fs::create_dir_all(&datos).unwrap();
+        let dir = raiz.join("carpeta");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let result = create_item_core(
+            dir.to_string_lossy().into_owned(),
+            "nuevo.txt".to_string(),
+            false,
+            None,
+            crate::undo::tests::ETIQUETA,
+        );
+        assert!(result.success, "{:?}", result.error);
+
+        let _papelera = crate::undo::tests::PapeleraTemporal::nueva(&datos);
+        let paso = crate::undo::tests::undo_last_operation();
+        drop(_papelera);
+
+        assert!(paso.success, "{:?}", paso.error);
+        assert!(!dir.join("nuevo.txt").exists());
+
+        crate::undo::tests::clear_undo_history();
+        cleanup(&raiz);
     }
 
     fn progress(processed: usize, total: usize, pb: u64, tb: u64) -> OperationProgress {

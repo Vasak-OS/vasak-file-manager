@@ -28,6 +28,7 @@ mod tipo_de_contenido;
 mod undo;
 pub mod utils;
 mod video_thumbnail;
+mod window;
 
 // Sólo lo necesita el descubrimiento del webview, que es de debug.
 #[cfg(debug_assertions)]
@@ -97,13 +98,10 @@ pub fn run() {
                         }
                     }
                 }
-                let icon_path =
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/icon.png");
-                if icon_path.exists() {
-                    if let Ok(image) = tauri::image::Image::from_path(&icon_path) {
-                        let _ = window.set_icon(image);
-                    }
-                }
+                // El ícono de la ventana inicial y el de las `fm-*` salen del
+                // mismo helper (ver `window::apply_icon`): `WebviewWindowBuilder`
+                // no lo hereda de `tauri.conf.json`.
+                window::apply_icon(&window);
             }
             // Expone org.freedesktop.FileManager1 en el bus de sesión: el
             // contrato estándar de «mostrar en el gestor de archivos». En un
@@ -157,6 +155,14 @@ pub fn run() {
         // dejan — sin esto sólo queda un volcado de núcleo sin símbolos.
         .plugin(tauri_plugin_vsk_journal::init())
         .plugin(tauri_plugin_vsk_contextual_menu::init())
+        // Cerrar una ventana detiene sus watchers de directorio, pero no el
+        // backend: las demás ventanas siguen. El botón del sistema no pasa por el
+        // frontend, así que el cierre por label vive acá (patrón de vasak-terminal).
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                dir_watcher::stop_watchers_for_window(window.label());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             cloud_accounts::list_cloud_drives,
             mount_cloud::mount_cloud_drive,
@@ -221,6 +227,8 @@ pub fn run() {
             undo::empty_trash,
             read_file::read_text_file,
             read_file::read_pdf_preview,
+            window::open_new_window,
+            window::take_pending_paths,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

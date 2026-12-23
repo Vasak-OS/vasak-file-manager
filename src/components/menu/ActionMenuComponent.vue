@@ -224,6 +224,12 @@ function handleDeleteClick() {
     <span>{{ t('fileBrowser.actions.openInNewTab') }}</span>
     <Kbd class="shortcut">{{ shortcutsStore.getShortcutLabel('openNewTab') }}</Kbd>
   </component>
+  <component :is="menuItemComponent" v-if="isActionVisible('open-in-new-window')"
+    class="flex items-center gap-2 [&_.shortcut]:ml-auto [&_.shortcut]:opacity-60" @select="emitAction('open-in-new-window')">
+    <ThemeIcon name="window-new" type="symbol" :size="16" />
+    <span>{{ t('fileBrowser.actions.openInNewWindow') }}</span>
+    <Kbd class="shortcut">{{ shortcutsStore.getShortcutLabel('openNewWindow') }}</Kbd>
+  </component>
   <component :is="menuItemComponent" v-if="isActionVisible('share')" @select="emitAction('share')"
     class="flex items-center gap-2">
     <ThemeIcon name="emblem-shared" type="symbol" :size="16" />
