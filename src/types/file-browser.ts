@@ -64,6 +64,7 @@ export type ContextMenuAction =
 	| 'quick-view'
 	| 'share'
 	| 'open-in-new-tab'
+	| 'open-in-new-window'
 	| 'analyze-folder'
 	| 'toggle-favorite'
 	| 'edit-tags'

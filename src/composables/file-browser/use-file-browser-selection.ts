@@ -1117,6 +1117,12 @@ export function useFileBrowserSelection(
 				}
 
 				break;
+			case 'open-in-new-window':
+				if (entries.length === 1 && entries[0].is_dir) {
+					void invoke('open_new_window', { path: entries[0].path });
+				}
+
+				break;
 			case 'analyze-folder':
 				if (entries.length === 1 && entries[0].is_dir) {
 					void diskAnalyzerStore.open(entries[0].path);

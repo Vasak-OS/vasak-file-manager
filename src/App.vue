@@ -7,6 +7,8 @@ Copyright © 2026 - present Joaquin Decima / VasakOS / Vasak Group. All rights r
 <script setup lang="ts">
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useConfigStore } from '@vasakgroup/plugin-config-manager';
 import { onErrorCaptured, onMounted, onUnmounted, type Ref, ref } from 'vue';
 import TextContextMenu from '@/components/ui/TextContextMenu.vue';
@@ -90,13 +92,19 @@ onMounted(async () => {
 		// preferencias (movimiento, bajo consumo, tamaño de texto) antes de que la
 		// ventana se muestre, así no hay salto al abrir.
 		await userSettingsStore.init();
-		await workspacesStore.init();
+		const isMainWindow = getCurrentWindow().label === 'main';
+
+		// Ventana `fm-*`: no restaura el espacio de trabajo persistido (es de la
+		// principal); arranca con las rutas que el backend le dejó pendientes.
+		await workspacesStore.init(
+			isMainWindow ? undefined : await invoke<string[]>('take_pending_paths')
+		);
 
 		// Si nos abrieron con una ruta —«abrir carpeta contenedora» de una
 		// descarga, un directorio desde otra aplicación—, esa carpeta va en una
 		// pestaña nueva y al frente. Va después de restaurar el espacio de
 		// trabajo para no pisar las pestañas que ya tenías.
-		const requestedPath = await invoke<string | null>('startup_path');
+		const requestedPath = isMainWindow ? await invoke<string | null>('startup_path') : null;
 
 		if (requestedPath) {
 			await workspacesStore.openNewTabGroup(requestedPath);
@@ -112,11 +120,14 @@ onMounted(async () => {
 	// ventana ignorando en silencio toda apertura por instancia única y bus.
 	try {
 		const workspacesStore = useWorkspacesStore();
-		unListenOpenPaths.value = await listen<string[]>('open-paths', async (event) => {
-			for (const path of event.payload) {
-				await workspacesStore.openNewTabGroup(path);
+		unListenOpenPaths.value = await getCurrentWebviewWindow().listen<string[]>(
+			'open-paths',
+			async (event) => {
+				for (const path of event.payload) {
+					await workspacesStore.openNewTabGroup(path);
+				}
 			}
-		});
+		);
 	} catch (error: any) {
 		console.error('No se pudo escuchar las aperturas del backend', error);
 	}

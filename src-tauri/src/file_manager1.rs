@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::startup_path;
+use crate::window;
 
 /// El nombre de bus, la ruta de objeto y el nombre de la interfaz, tal como los
 /// fija freedesktop.
@@ -35,8 +36,16 @@ fn resolve_uris(uris: &[String]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Lleva al frente la ventana principal y le pide al frontend que abra cada
-/// ruta en una pestaña nueva.
+/// Lleva al frente la ventana elegida y le pide a su frontend que abra cada ruta
+/// en una pestaña nueva.
+///
+/// Con varias ventanas sobre un mismo backend, el aviso ya no es un broadcast:
+/// se dirige a la ventana que corresponde (`window::pick_target_window` elige la
+/// enfocada, si no `main`, si no cualquiera) con `emit_to`, para que la ruta no
+/// aparezca en todas. Si no hay ninguna ventana —todas cerradas, backend vivo—,
+/// se abre una sembrándole las rutas, que su frontend reclama al montarse con
+/// `take_pending_paths`: emitir a una ventana recién creada correría contra el
+/// montaje de su listener.
 ///
 /// El foco es con lo que da Tauri: bajo Wayfire `set_focus` devuelve `Ok` y el
 /// compositor lo ignora, así que la ventana puede no levantarse sola; traerla al
@@ -46,16 +55,25 @@ pub fn route<R: Runtime>(app: &AppHandle<R>, paths: &[PathBuf]) {
         return;
     }
 
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
-
     let as_strings: Vec<String> = paths
         .iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
-    let _ = app.emit(OPEN_PATHS_EVENT, as_strings);
+
+    match window::pick_target_window(app) {
+        Some(label) => {
+            if let Some(window) = app.get_webview_window(&label) {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            let _ = app.emit_to(&label, OPEN_PATHS_EVENT, as_strings);
+        }
+        None => {
+            if let Err(error) = window::open_window_with_paths(app, as_strings) {
+                log::warn!("No se pudo abrir una ventana para las rutas entrantes: {error}");
+            }
+        }
+    }
 }
 
 struct FileManager1<R: Runtime> {
@@ -188,9 +206,15 @@ mod tests {
     /// Lo que se emite es lo que el frontend recibe en `open-paths`.
     fn rutas_emitidas(paths: &[PathBuf]) -> Vec<String> {
         let app = tauri::test::mock_app();
+        // El aviso ya no es broadcast: se dirige a una ventana. Con una `main`
+        // presente, `route` resuelve a ella y le emite; se escucha en esa ventana,
+        // no global, como hace el frontend webview-scoped.
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+            .build()
+            .unwrap();
         let recibido = Arc::new(Mutex::new(Vec::<String>::new()));
         let guardado = recibido.clone();
-        app.listen(OPEN_PATHS_EVENT, move |evento| {
+        window.listen(OPEN_PATHS_EVENT, move |evento| {
             guardado.lock().unwrap().push(evento.payload().to_string());
         });
 
@@ -216,9 +240,13 @@ mod tests {
         metodo: impl Fn(&FileManager1<tauri::test::MockRuntime>, Vec<String>),
     ) -> Vec<String> {
         let app = tauri::test::mock_app();
+        // Igual que `rutas_emitidas`: el aviso se dirige a la ventana `main`.
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+            .build()
+            .unwrap();
         let recibido = Arc::new(Mutex::new(Vec::<String>::new()));
         let guardado = recibido.clone();
-        app.listen(OPEN_PATHS_EVENT, move |evento| {
+        window.listen(OPEN_PATHS_EVENT, move |evento| {
             guardado.lock().unwrap().push(evento.payload().to_string());
         });
         let bus = FileManager1 {
@@ -286,18 +314,71 @@ mod tests {
     #[test]
     fn route_con_la_ventana_principal_tambien_emite() {
         let app = tauri::test::mock_app();
-        tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
             .build()
             .unwrap();
         let recibido = Arc::new(Mutex::new(0));
         let contador = recibido.clone();
-        app.listen(OPEN_PATHS_EVENT, move |_| {
+        window.listen(OPEN_PATHS_EVENT, move |_| {
             *contador.lock().unwrap() += 1;
         });
 
         route(app.handle(), &[PathBuf::from("/a")]);
 
         assert_eq!(*recibido.lock().unwrap(), 1);
+    }
+
+    /// Con varias ventanas el aviso es dirigido, no broadcast: sólo lo recibe la
+    /// ventana elegida (sin ninguna enfocada, `main`), no las demás.
+    #[test]
+    fn route_dirige_el_aviso_a_una_sola_ventana_y_no_a_todas() {
+        let app = tauri::test::mock_app();
+        let crear = |label: &str| {
+            tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::default())
+                .build()
+                .unwrap()
+        };
+        let principal = crear("main");
+        let otra = crear("fm-prueba-dirigido");
+        let recibidos_main = Arc::new(Mutex::new(0));
+        let recibidos_otra = Arc::new(Mutex::new(0));
+        let c1 = recibidos_main.clone();
+        let c2 = recibidos_otra.clone();
+        principal.listen(OPEN_PATHS_EVENT, move |_| *c1.lock().unwrap() += 1);
+        otra.listen(OPEN_PATHS_EVENT, move |_| *c2.lock().unwrap() += 1);
+
+        route(app.handle(), &[PathBuf::from("/a")]);
+
+        assert_eq!(*recibidos_main.lock().unwrap(), 1, "la elegida lo recibe");
+        assert_eq!(
+            *recibidos_otra.lock().unwrap(),
+            0,
+            "las demás ventanas no reciben un aviso que no era para ellas"
+        );
+        assert_eq!(app.webview_windows().len(), 2, "no se abre ventana de más");
+    }
+
+    /// Sin ninguna ventana, `route` abre una y le siembra las rutas: las reclama
+    /// con `take_pending_paths` al montarse, sin depender de una emisión que
+    /// correría contra el montaje de su listener.
+    #[test]
+    fn route_sin_ninguna_ventana_abre_una_con_las_rutas_sembradas() {
+        let app = tauri::test::mock_app();
+        assert!(app.webview_windows().is_empty());
+
+        route(app.handle(), &[PathBuf::from("/a"), PathBuf::from("/b")]);
+
+        let ventanas = app.webview_windows();
+        assert_eq!(ventanas.len(), 1, "se abre exactamente una ventana");
+        let label = ventanas.keys().next().unwrap().clone();
+        assert!(
+            label.starts_with("fm-"),
+            "la ventana nueva es fm-<n>: {label}"
+        );
+        assert_eq!(
+            crate::window::take_pending_for(&label),
+            vec!["/a".to_string(), "/b".to_string()]
+        );
     }
 
     /// Lo que no existe no aporta ruta, y el resto sí: una URI rota no tira abajo

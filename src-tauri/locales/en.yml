@@ -120,6 +120,7 @@ fileBrowser:
     cut: Cut
     openWith: Open With
     openInNewTab: Open in New Tab
+    openInNewWindow: Open in New Window
     analyzeFolder: Analyze folder
     share: Share
     delete: Delete
@@ -184,6 +185,7 @@ shortcuts:
   navigateRight: Navigate right
   openCloseSelectedFileInQuickView: Open/Close preview
   openCurrentDirInNewTab: Open current directory in new tab
+  openCurrentDirInNewWindow: Open current directory in a new window
   openCurrentDirInTerminal: Open in terminal
   openCurrentDirInTerminalAsAdmin: Open in terminal as admin
   openSelectedEntry: Open selected item

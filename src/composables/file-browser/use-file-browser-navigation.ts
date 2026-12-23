@@ -4,8 +4,9 @@
 // Copyright © 2026 - present Joaquin Decima / VasakOS / Vasak Group. All rights reserved.
 
 import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type { UnlistenFn } from '@tauri-apps/api/event';
 import { basename, homeDir } from '@tauri-apps/api/path';
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { openPath } from '@tauri-apps/plugin-opener';
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 import { useDirItemCountsStore } from '@/stores/runtime/dir-item-counts';
@@ -94,30 +95,33 @@ export function useFileBrowserNavigation(
 			watchedPath = normalizedPath;
 
 			if (!dirChangeUnlisten) {
-				dirChangeUnlisten = await listen<DirChangePayload>('dir-change', (event) => {
-					if (event.payload.watchedPath === watchedPath) {
-						if (watcherRefreshTimer) {
-							clearTimeout(watcherRefreshTimer);
-						}
-
-						watcherRefreshTimer = setTimeout(() => {
-							if (currentPath.value && watchedPath === currentPath.value) {
-								void silentRefresh();
+				dirChangeUnlisten = await getCurrentWebviewWindow().listen<DirChangePayload>(
+					'dir-change',
+					(event) => {
+						if (event.payload.watchedPath === watchedPath) {
+							if (watcherRefreshTimer) {
+								clearTimeout(watcherRefreshTimer);
 							}
 
-							watcherRefreshTimer = null;
-						}, WATCHER_DEBOUNCE_MS);
-					} else if (currentPath.value) {
-						if (watcherValidationTimer) {
-							clearTimeout(watcherValidationTimer);
-						}
+							watcherRefreshTimer = setTimeout(() => {
+								if (currentPath.value && watchedPath === currentPath.value) {
+									void silentRefresh();
+								}
 
-						watcherValidationTimer = setTimeout(() => {
-							void validateCurrentPath();
-							watcherValidationTimer = null;
-						}, WATCHER_DEBOUNCE_MS);
+								watcherRefreshTimer = null;
+							}, WATCHER_DEBOUNCE_MS);
+						} else if (currentPath.value) {
+							if (watcherValidationTimer) {
+								clearTimeout(watcherValidationTimer);
+							}
+
+							watcherValidationTimer = setTimeout(() => {
+								void validateCurrentPath();
+								watcherValidationTimer = null;
+							}, WATCHER_DEBOUNCE_MS);
+						}
 					}
-				});
+				);
 			}
 		} catch (err) {
 			console.error('Failed to start directory watcher:', err);

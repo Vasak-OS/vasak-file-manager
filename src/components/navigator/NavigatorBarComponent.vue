@@ -5,6 +5,7 @@ Copyright © 2026 - present Joaquin Decima / VasakOS / Vasak Group. All rights r
 -->
 
 <script lang="ts" setup>
+import { invoke } from '@tauri-apps/api/core';
 import { computed, onMounted, ref, watch } from 'vue';
 import SelectByPatternDialogComponent from '@/components/dialogs/SelectByPatternDialogComponent.vue';
 import FileBrowserComponent from '@/components/filebrowser/FileBrowserComponent.vue';
@@ -561,6 +562,10 @@ async function handleOpenNewTabShortcut() {
 	await workspacesStore.openNewTabGroup(currentActivePath.value);
 }
 
+async function handleOpenNewWindowShortcut() {
+	await invoke('open_new_window', { path: currentActivePath.value });
+}
+
 async function handleOpenTerminalShortcut() {
 	await openTerminalWithOptions(false);
 }
@@ -703,6 +708,7 @@ function registerShortcutHandlers() {
 	);
 	shortcutsStore.registerHandler('escape', handleEscapeKey);
 	shortcutsStore.registerHandler('openNewTab', handleOpenNewTabShortcut);
+	shortcutsStore.registerHandler('openNewWindow', handleOpenNewWindowShortcut);
 	shortcutsStore.registerHandler('openTerminal', handleOpenTerminalShortcut);
 	shortcutsStore.registerHandler('openTerminalAdmin', handleOpenTerminalAdminShortcut);
 	shortcutsStore.registerHandler('navigateUp', () => callActivePaneMethod('navigateUp'));

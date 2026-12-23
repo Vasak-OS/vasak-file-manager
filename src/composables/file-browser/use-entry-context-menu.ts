@@ -436,6 +436,13 @@ export function useEntryContextMenu(options: UseEntryContextMenuOptions) {
 		agregarAccion(items, 'open-in-new-tab', 'fileBrowser.actions.openInNewTab', 'gtk-add', {
 			atajo: 'openNewTab',
 		});
+		agregarAccion(
+			items,
+			'open-in-new-window',
+			'fileBrowser.actions.openInNewWindow',
+			'window-new',
+			{ atajo: 'openNewWindow' }
+		);
 		agregarAccion(items, 'analyze-folder', 'fileBrowser.actions.analyzeFolder', 'drive-harddisk');
 		agregarAccion(items, 'share', 'fileBrowser.actions.share', 'emblem-shared');
 		agregarAccion(

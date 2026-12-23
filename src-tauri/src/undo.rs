@@ -1,9 +1,10 @@
 use once_cell::sync::Lazy;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::polkit;
@@ -11,12 +12,42 @@ use crate::polkit;
 /// Bounded so a long session can't grow the stack without limit.
 const MAX_UNDO_ENTRIES: usize = 50;
 
-static UNDO_STACK: Lazy<Mutex<Vec<UndoEntry>>> = Lazy::new(|| Mutex::new(Vec::new()));
-/// La pila de rehacer: la inversa de cada operación deshecha. Una operación
-/// nueva la vacía (ver `push`), como en cualquier editor: rehacer sólo tiene
-/// sentido sobre lo que se acaba de deshacer.
-static REDO_STACK: Lazy<Mutex<Vec<UndoEntry>>> = Lazy::new(|| Mutex::new(Vec::new()));
+/// Las pilas de deshacer y rehacer **por ventana** (label -> pila).
+///
+/// Con varias ventanas sobre un mismo backend (multiventana, #213) el historial
+/// es de cada ventana: deshacer en una no revierte lo que se hizo en otra. Cada
+/// label tiene su par de pilas; se crean a demanda la primera vez que se las
+/// pide. Un `Arc<Mutex<..>>` por pila para poder soltarlo del mapa y seguir
+/// operándolo (lo usa `run_step`, que toma dos pilas a la vez).
+type Stack = Arc<Mutex<Vec<UndoEntry>>>;
+type Stacks = Lazy<Mutex<HashMap<String, Stack>>>;
+
+static UNDO_STACKS: Stacks = Lazy::new(|| Mutex::new(HashMap::new()));
+/// La pila de rehacer de cada ventana: la inversa de cada operación deshecha. Una
+/// operación nueva la vacía (ver `push`), como en cualquier editor: rehacer sólo
+/// tiene sentido sobre lo que se acaba de deshacer.
+static REDO_STACKS: Stacks = Lazy::new(|| Mutex::new(HashMap::new()));
 static NEXT_ENTRY_ID: AtomicU64 = AtomicU64::new(1);
+
+/// La pila de un label en un mapa de pilas, creándola vacía si es la primera vez.
+fn stack_for(stacks: &Stacks, label: &str) -> Stack {
+    let mut map = stacks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.entry(label.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(Vec::new())))
+        .clone()
+}
+
+/// La pila de deshacer de una ventana.
+fn undo_stack(label: &str) -> Stack {
+    stack_for(&UNDO_STACKS, label)
+}
+
+/// La pila de rehacer de una ventana.
+fn redo_stack(label: &str) -> Stack {
+    stack_for(&REDO_STACKS, label)
+}
 
 /// The inverse of an operation that already succeeded.
 #[derive(Debug, Clone)]
@@ -130,17 +161,18 @@ fn inverse_action(action: &UndoAction, applied_at: i64) -> UndoAction {
 /// Records the inverse of a just-completed operation. Entries with nothing to
 /// undo are dropped so the UI never offers a no-op undo. Una operación nueva
 /// invalida la pila de rehacer, como en cualquier editor.
-pub fn push(kind: &str, item_count: usize, partial: bool, action: UndoAction) {
+pub fn push(label: &str, kind: &str, item_count: usize, partial: bool, action: UndoAction) {
     if action_is_empty(&action) {
         return;
     }
 
-    if let Ok(mut redo) = REDO_STACK.lock() {
+    if let Ok(mut redo) = redo_stack(label).lock() {
         redo.clear();
     }
 
+    let undo = undo_stack(label);
     push_entry(
-        &UNDO_STACK,
+        &undo,
         new_entry(kind.to_string(), item_count, partial, action),
     );
 }
@@ -449,10 +481,9 @@ fn run_step(
     }
 }
 
-/// Describes the operation that a call to `undo_last_operation` would reverse.
-#[tauri::command]
-pub fn get_undo_info() -> Option<UndoInfo> {
-    let stack = UNDO_STACK.lock().ok()?;
+/// La entrada en el tope de una pila, descrita para la UI.
+fn top_info(stack: &Stack) -> Option<UndoInfo> {
+    let stack = stack.lock().ok()?;
 
     stack.last().map(|entry| UndoInfo {
         id: entry.id.clone(),
@@ -462,39 +493,66 @@ pub fn get_undo_info() -> Option<UndoInfo> {
     })
 }
 
-#[tauri::command]
-pub fn clear_undo_history() {
-    if let Ok(mut stack) = UNDO_STACK.lock() {
+/// Describe la operación que un deshacer revertiría en esta ventana.
+fn undo_info_for(label: &str) -> Option<UndoInfo> {
+    top_info(&undo_stack(label))
+}
+
+/// Describe la operación que un rehacer volvería a hacer en esta ventana.
+fn redo_info_for(label: &str) -> Option<UndoInfo> {
+    top_info(&redo_stack(label))
+}
+
+/// Vacía las dos pilas de una ventana.
+fn clear_for(label: &str) {
+    if let Ok(mut stack) = undo_stack(label).lock() {
         stack.clear();
     }
-    if let Ok(mut redo) = REDO_STACK.lock() {
+    if let Ok(mut redo) = redo_stack(label).lock() {
         redo.clear();
     }
 }
 
+/// Deshace la última operación de la ventana: aplica la inversa de la pila de
+/// deshacer y, si sale, deja su inversa rehacible en la de rehacer.
+fn undo_for(label: &str) -> UndoResult {
+    let (undo, redo) = (undo_stack(label), redo_stack(label));
+    run_step(&undo, &redo, "Nothing to undo")
+}
+
+/// Rehace la última operación deshecha de la ventana: aplica la inversa de la
+/// pila de rehacer y, si sale, la vuelve a dejar deshacible en la de deshacer.
+fn redo_for(label: &str) -> UndoResult {
+    let (undo, redo) = (undo_stack(label), redo_stack(label));
+    run_step(&redo, &undo, "Nothing to redo")
+}
+
+/// Describes the operation that a call to `undo_last_operation` would reverse.
 #[tauri::command]
-pub fn undo_last_operation() -> UndoResult {
-    run_step(&UNDO_STACK, &REDO_STACK, "Nothing to undo")
+pub fn get_undo_info(window: tauri::WebviewWindow) -> Option<UndoInfo> {
+    undo_info_for(window.label())
+}
+
+#[tauri::command]
+pub fn clear_undo_history(window: tauri::WebviewWindow) {
+    clear_for(window.label());
+}
+
+#[tauri::command]
+pub fn undo_last_operation(window: tauri::WebviewWindow) -> UndoResult {
+    undo_for(window.label())
 }
 
 /// Describe la operación que un `redo_last_operation` volvería a hacer.
 #[tauri::command]
-pub fn get_redo_info() -> Option<UndoInfo> {
-    let stack = REDO_STACK.lock().ok()?;
-
-    stack.last().map(|entry| UndoInfo {
-        id: entry.id.clone(),
-        kind: entry.kind.clone(),
-        item_count: entry.item_count,
-        partial: entry.partial,
-    })
+pub fn get_redo_info(window: tauri::WebviewWindow) -> Option<UndoInfo> {
+    redo_info_for(window.label())
 }
 
-/// Rehace la última operación deshecha: aplica la inversa que quedó en la pila de
-/// rehacer y, si sale, la vuelve a dejar deshacible en la pila de deshacer.
+/// Rehace la última operación deshecha en la ventana que invoca.
 #[tauri::command]
-pub fn redo_last_operation() -> UndoResult {
-    run_step(&REDO_STACK, &UNDO_STACK, "Nothing to redo")
+pub fn redo_last_operation(window: tauri::WebviewWindow) -> UndoResult {
+    redo_for(window.label())
 }
 
 #[cfg(test)]
@@ -560,9 +618,30 @@ pub(crate) mod tests {
 
     static CANDADO_PAPELERA: Mutex<()> = Mutex::new(());
 
-    /// Los statics `UNDO_STACK`/`REDO_STACK` son del proceso: quien los toque
+    /// Los statics `UNDO_STACKS`/`REDO_STACKS` son del proceso: quien los toque
     /// toma este candado.
     pub(crate) static CANDADO_PILAS: Mutex<()> = Mutex::new(());
+
+    /// La ventana con la que las pruebas de una sola ventana ejercitan las pilas
+    /// por label. Las funciones de abajo son los comandos sin el `WebviewWindow`,
+    /// que no se puede construir fuera de un runtime real.
+    pub(crate) const ETIQUETA: &str = "fm-prueba";
+
+    pub(crate) fn clear_undo_history() {
+        clear_for(ETIQUETA)
+    }
+    pub(crate) fn get_undo_info() -> Option<UndoInfo> {
+        undo_info_for(ETIQUETA)
+    }
+    pub(crate) fn get_redo_info() -> Option<UndoInfo> {
+        redo_info_for(ETIQUETA)
+    }
+    pub(crate) fn undo_last_operation() -> UndoResult {
+        undo_for(ETIQUETA)
+    }
+    pub(crate) fn redo_last_operation() -> UndoResult {
+        redo_for(ETIQUETA)
+    }
 
     impl PapeleraTemporal {
         pub(crate) fn nueva(datos: &Path) -> Self {
@@ -687,6 +766,7 @@ pub(crate) mod tests {
 
         // An action with nothing to reverse is never offered to the user.
         push(
+            ETIQUETA,
             "copy",
             0,
             false,
@@ -700,6 +780,7 @@ pub(crate) mod tests {
         fs::write(&moved, b"content").unwrap();
 
         push(
+            ETIQUETA,
             "move",
             1,
             false,
@@ -725,6 +806,7 @@ pub(crate) mod tests {
         // The stack never grows past its bound.
         for index in 0..(MAX_UNDO_ENTRIES + 10) {
             push(
+                ETIQUETA,
                 "rename",
                 1,
                 false,
@@ -737,7 +819,7 @@ pub(crate) mod tests {
             );
         }
 
-        let depth = UNDO_STACK.lock().unwrap().len();
+        let depth = undo_stack(ETIQUETA).lock().unwrap().len();
         assert_eq!(depth, MAX_UNDO_ENTRIES);
 
         clear_undo_history();
@@ -1119,6 +1201,7 @@ pub(crate) mod tests {
         let destino = dir.join("b.txt");
         fs::write(&destino, b"x").unwrap();
         push(
+            ETIQUETA,
             "move",
             1,
             false,
@@ -1138,12 +1221,19 @@ pub(crate) mod tests {
         // Deshacer de nuevo y hacer algo nuevo: el rehacer ya no corresponde.
         assert!(undo_last_operation().success);
         assert!(get_redo_info().is_some());
-        push("move", 1, false, mover(vec![(ruta("/n/a"), ruta("/n/b"))]));
+        push(
+            ETIQUETA,
+            "move",
+            1,
+            false,
+            mover(vec![(ruta("/n/a"), ruta("/n/b"))]),
+        );
         assert!(get_redo_info().is_none());
 
         // Una acción vacía no es una operación nueva: no invalida el rehacer.
         clear_undo_history();
         push(
+            ETIQUETA,
             "move",
             1,
             false,
@@ -1151,6 +1241,7 @@ pub(crate) mod tests {
         );
         assert!(undo_last_operation().success);
         push(
+            ETIQUETA,
             "copy",
             0,
             false,
@@ -1162,6 +1253,73 @@ pub(crate) mod tests {
         clear_undo_history();
         assert!(get_undo_info().is_none() && get_redo_info().is_none());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Cada ventana tiene su historial (multiventana, #213): lo que se hace en una
+    /// no se deshace desde otra, ni vaciar una toca la otra.
+    #[test]
+    fn el_historial_de_deshacer_es_de_cada_ventana() {
+        let _pilas = CANDADO_PILAS.lock().unwrap_or_else(|e| e.into_inner());
+        let (a, b) = ("fm-9001", "fm-9002");
+        clear_for(a);
+        clear_for(b);
+
+        let dir = temp_dir("por-ventana");
+        let (orig_a, dest_a) = (dir.join("a-orig.txt"), dir.join("a-dest.txt"));
+        let (orig_b, dest_b) = (dir.join("b-orig.txt"), dir.join("b-dest.txt"));
+        fs::write(&dest_a, b"a").unwrap();
+        fs::write(&dest_b, b"b").unwrap();
+        push(
+            a,
+            "move",
+            1,
+            false,
+            mover(vec![(dest_a.clone(), orig_a.clone())]),
+        );
+        push(
+            b,
+            "copy",
+            2,
+            false,
+            mover(vec![(dest_b.clone(), orig_b.clone())]),
+        );
+
+        // Cada una ve sólo lo suyo.
+        let info_a = undo_info_for(a).expect("A tiene su operación");
+        let info_b = undo_info_for(b).expect("B tiene su operación");
+        assert_eq!((info_a.kind.as_str(), info_a.item_count), ("move", 1));
+        assert_eq!((info_b.kind.as_str(), info_b.item_count), ("copy", 2));
+        assert!(
+            undo_info_for("fm-9003").is_none(),
+            "una ventana sin historial"
+        );
+
+        // Deshacer en A revierte lo de A y deja intacto lo de B.
+        assert!(undo_for(a).success);
+        assert!(orig_a.exists() && !dest_a.exists(), "se revirtió lo de A");
+        assert!(dest_b.exists() && !orig_b.exists(), "lo de B sigue hecho");
+        assert!(undo_info_for(a).is_none());
+        assert_eq!(undo_info_for(b).unwrap().kind, "copy");
+        assert!(redo_info_for(a).is_some(), "rehacer también es por ventana");
+        assert!(redo_info_for(b).is_none());
+
+        // Una operación nueva en B no invalida el rehacer de A.
+        push(
+            b,
+            "move",
+            1,
+            false,
+            mover(vec![(ruta("/n/a"), ruta("/n/b"))]),
+        );
+        assert!(redo_info_for(a).is_some());
+
+        // Vaciar B no toca el historial de A.
+        clear_for(b);
+        assert!(undo_info_for(b).is_none());
+        assert!(redo_info_for(a).is_some());
+
+        clear_for(a);
         let _ = fs::remove_dir_all(&dir);
     }
 }

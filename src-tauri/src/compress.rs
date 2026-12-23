@@ -199,6 +199,7 @@ fn supervise_compression<R: Runtime>(
     archive_path: &Path,
     total_entries: usize,
     program: &str,
+    label: &str,
 ) -> CompressResult {
     let mut cancelled = false;
 
@@ -265,6 +266,7 @@ fn supervise_compression<R: Runtime>(
     match status {
         Some(status) if status.success() => {
             undo::push(
+                label,
                 "compress",
                 1,
                 false,
@@ -295,6 +297,7 @@ fn supervise_compression<R: Runtime>(
 
 /// Camino propio de cpio: lee la lista de rutas por stdin y escribe el archivo
 /// por stdout, así que no pasa por el `FormatSpec` genérico.
+#[allow(clippy::too_many_arguments)]
 fn compress_cpio<R: Runtime>(
     parent: &Path,
     names: &[String],
@@ -303,6 +306,7 @@ fn compress_cpio<R: Runtime>(
     total_entries: usize,
     operation_id: Option<String>,
     app: &AppHandle<R>,
+    label: &str,
 ) -> CompressResult {
     // La lista completa se arma ANTES de crear nada: si una subcarpeta no se puede
     // leer, se aborta sin dejar un archivo a medias.
@@ -369,10 +373,12 @@ fn compress_cpio<R: Runtime>(
         &archive_path,
         total_entries,
         "cpio",
+        label,
     )
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn compress_items(
     source_paths: Vec<String>,
     destination_dir: String,
@@ -380,6 +386,7 @@ pub fn compress_items(
     format: String,
     password: Option<String>,
     operation_id: Option<String>,
+    window: tauri::WebviewWindow,
     app: AppHandle,
 ) -> CompressResult {
     compress_items_impl(
@@ -389,12 +396,14 @@ pub fn compress_items(
         format,
         password,
         operation_id,
+        window.label(),
         &app,
     )
 }
 
 /// El comando de verdad, genérico en el runtime para poder correrlo contra
 /// `tauri::test::mock_app()` en las pruebas.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compress_items_impl<R: Runtime>(
     source_paths: Vec<String>,
     destination_dir: String,
@@ -402,6 +411,7 @@ pub(crate) fn compress_items_impl<R: Runtime>(
     format: String,
     password: Option<String>,
     operation_id: Option<String>,
+    label: &str,
     app: &AppHandle<R>,
 ) -> CompressResult {
     if source_paths.is_empty() {
@@ -477,6 +487,7 @@ pub(crate) fn compress_items_impl<R: Runtime>(
             total_entries,
             operation_id,
             app,
+            label,
         );
     }
 
@@ -548,6 +559,7 @@ pub(crate) fn compress_items_impl<R: Runtime>(
         &archive_path,
         total_entries,
         spec.program,
+        label,
     )
 }
 
@@ -627,6 +639,7 @@ mod tests {
             formato.into(),
             clave.map(String::from),
             None,
+            crate::undo::tests::ETIQUETA,
             app.handle(),
         )
     }
@@ -1004,6 +1017,7 @@ mod tests {
                 formato.into(),
                 None,
                 None,
+                crate::undo::tests::ETIQUETA,
                 app.handle(),
             )
         };
@@ -1076,6 +1090,7 @@ mod tests {
                 formato.into(),
                 None,
                 Some(format!("op-{formato}")),
+                crate::undo::tests::ETIQUETA,
                 app.handle(),
             );
 
@@ -1134,6 +1149,7 @@ mod tests {
             "tar.xz".into(),
             None,
             Some(id.into()),
+            crate::undo::tests::ETIQUETA,
             app.handle(),
         );
 

@@ -9,7 +9,7 @@
 //! Tauri, así que viven en `commands/`, que el análisis de cobertura excluye
 //! —igual que los `.vue` y el resto de la capa de comandos—.
 
-use tauri::AppHandle;
+use tauri::{AppHandle, WebviewWindow};
 
 use crate::file_operations::{
     copy_items_impl, delete_items_impl, move_items_impl, run_off_main, FileOperationResult,
@@ -21,14 +21,19 @@ pub async fn copy_items(
     destination_path: String,
     conflict_resolution: Option<String>,
     operation_id: Option<String>,
+    window: WebviewWindow,
     app: AppHandle,
 ) -> FileOperationResult {
+    // El historial de deshacer es por ventana: la operación se apunta en la pila
+    // de la ventana que la pidió (su label).
+    let label = window.label().to_string();
     run_off_main(move || {
         copy_items_impl(
             source_paths,
             destination_path,
             conflict_resolution,
             operation_id,
+            &label,
             app,
         )
     })
@@ -41,14 +46,17 @@ pub async fn move_items(
     destination_path: String,
     conflict_resolution: Option<String>,
     operation_id: Option<String>,
+    window: WebviewWindow,
     app: AppHandle,
 ) -> FileOperationResult {
+    let label = window.label().to_string();
     run_off_main(move || {
         move_items_impl(
             source_paths,
             destination_path,
             conflict_resolution,
             operation_id,
+            &label,
             app,
         )
     })
@@ -70,8 +78,12 @@ pub async fn delete_items(
     use_trash: bool,
     operation_id: Option<String>,
     allow_elevation: Option<bool>,
+    window: WebviewWindow,
     app: AppHandle,
 ) -> FileOperationResult {
-    run_off_main(move || delete_items_impl(paths, use_trash, operation_id, allow_elevation, app))
-        .await
+    let label = window.label().to_string();
+    run_off_main(move || {
+        delete_items_impl(paths, use_trash, operation_id, allow_elevation, &label, app)
+    })
+    .await
 }

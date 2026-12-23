@@ -61,7 +61,15 @@ export function convertFileSrc(ruta: string) {
 	return `vasak://localhost/${encodeURIComponent(ruta)}`;
 }
 
-export async function listen(nombre: string, manejador: (evento: { payload: unknown }) => unknown) {
+/** Con qué opciones se pidió cada escucha: el `target` dice a qué ventana se ató. */
+export const escuchas: Array<{ nombre: string; opciones: unknown }> = [];
+
+export async function listen(
+	nombre: string,
+	manejador: (evento: { payload: unknown }) => unknown,
+	opciones?: unknown
+) {
+	escuchas.push({ nombre, opciones });
 	const suyos = oyentes.get(nombre) ?? new Set();
 	suyos.add(manejador);
 	oyentes.set(nombre, suyos);
@@ -141,6 +149,7 @@ export function olvidarTodo() {
 	invocaciones.length = 0;
 	respuestas.clear();
 	oyentes.clear();
+	escuchas.length = 0;
 	temaDeIconos.clear();
 	pedidosDeIcono.length = 0;
 }
