@@ -380,6 +380,7 @@ notifications:
   renamedCountOther: "{0} items renamed"
   failedToRenameItems: Failed to rename items
   failedToRenameItem: Failed to rename item
+  failedToOpenNewWindow: Failed to open a new window
   removedFromFavorites: Removed from Favorites
   addedToFavorites: Added to Favorites
   pathCopied: Path copied to clipboard

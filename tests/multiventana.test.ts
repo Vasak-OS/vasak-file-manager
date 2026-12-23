@@ -247,11 +247,11 @@ describe('atajo de ventana nueva', () => {
 describe('quién pide una ventana nueva', () => {
 	const leer = (ruta: string) => readFileSync(ruta, 'utf8');
 
-	test('el atajo Ctrl+N abre la ventana nueva con la carpeta activa', () => {
+	test('el atajo Ctrl+N está atado a la ventana nueva (la carpeta que abre se prueba en multiventana-correcciones)', () => {
 		const barra = leer('src/components/navigator/NavigatorBarComponent.vue');
 
 		expect(barra).toContain("registerHandler('openNewWindow'");
-		expect(barra).toContain("invoke('open_new_window', { path: currentActivePath.value })");
+		expect(barra).toContain("invoke('open_new_window', { path: getFocusedPanePath() })");
 	});
 
 	test('«Abrir en ventana nueva» del menú de una carpeta invoca open_new_window con esa ruta', () => {

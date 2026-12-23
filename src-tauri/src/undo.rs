@@ -49,11 +49,40 @@ fn redo_stack(label: &str) -> Stack {
     stack_for(&REDO_STACKS, label)
 }
 
+/// Identidad de un archivo en Unix: dispositivo + inodo. Dos rutas con la misma
+/// identidad son el mismo archivo; si cambia, en la ruta hay OTRO archivo. Sirve
+/// para que deshacer una creación sólo borre el archivo que esa operación creó y
+/// no uno que otra ventana puso después en la misma ruta (con pilas por ventana,
+/// el orden LIFO ya no protege contra eso).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileIdentity {
+    dev: u64,
+    ino: u64,
+}
+
+impl FileIdentity {
+    /// La identidad del nodo en `path`, o `None` si no se puede leer (no existe o
+    /// sin permiso). `symlink_metadata` no sigue enlaces: la identidad es la del
+    /// propio nodo creado en la ruta, no la de su destino.
+    fn of(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::symlink_metadata(path).ok()?;
+        Some(FileIdentity {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+}
+
 /// The inverse of an operation that already succeeded.
 #[derive(Debug, Clone)]
 pub enum UndoAction {
-    /// Remove paths the operation created (copy, create, compress).
-    RemoveCreated { paths: Vec<PathBuf> },
+    /// Remove paths the operation created (copy, create, compress). Cada ruta lleva
+    /// la identidad del archivo que la operación creó ahí (`None` si no se pudo leer
+    /// al apilar): al deshacer sólo se borra si en la ruta sigue estando ESE archivo.
+    RemoveCreated {
+        paths: Vec<(PathBuf, Option<FileIdentity>)>,
+    },
     /// Move each `current` back to `original` (move, rename).
     MoveBack { pairs: Vec<(PathBuf, PathBuf)> },
     /// Restore trashed items whose original path is listed and that were
@@ -62,6 +91,24 @@ pub enum UndoAction {
         paths: Vec<PathBuf>,
         deleted_after: i64,
     },
+}
+
+impl UndoAction {
+    /// Un `RemoveCreated` que recuerda la identidad de cada ruta recién creada, para
+    /// que deshacer la creación sólo borre el archivo que la operación puso ahí. Se
+    /// llama con las rutas ya creadas en disco (copy / link / create / compress),
+    /// justo antes de apilar el deshacer.
+    pub fn remove_created(paths: Vec<PathBuf>) -> Self {
+        UndoAction::RemoveCreated {
+            paths: paths
+                .into_iter()
+                .map(|path| {
+                    let identity = FileIdentity::of(&path);
+                    (path, identity)
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -143,7 +190,7 @@ fn push_entry(stack: &Mutex<Vec<UndoEntry>>, entry: UndoEntry) {
 fn inverse_action(action: &UndoAction, applied_at: i64) -> UndoAction {
     match action {
         UndoAction::RemoveCreated { paths } => UndoAction::RestoreFromTrash {
-            paths: paths.clone(),
+            paths: paths.iter().map(|(path, _)| path.clone()).collect(),
             deleted_after: applied_at,
         },
         UndoAction::MoveBack { pairs } => UndoAction::MoveBack {
@@ -152,8 +199,11 @@ fn inverse_action(action: &UndoAction, applied_at: i64) -> UndoAction {
                 .map(|(current, original)| (original.clone(), current.clone()))
                 .collect(),
         },
+        // La inversa de restaurar es volver a quitar lo creado. No se registra
+        // identidad acá: lo que se restauró no se vuelve a identificar, así que este
+        // `RemoveCreated` borra por ruta (comportamiento previo) al rehacer.
         UndoAction::RestoreFromTrash { paths, .. } => UndoAction::RemoveCreated {
-            paths: paths.clone(),
+            paths: paths.iter().map(|path| (path.clone(), None)).collect(),
         },
     }
 }
@@ -177,16 +227,46 @@ pub fn push(label: &str, kind: &str, item_count: usize, partial: bool, action: U
     );
 }
 
+/// El resultado de intentar borrar una ruta que una operación creó, al deshacerla.
+enum RemoveOutcome {
+    /// Se borró, o no había nada que borrar.
+    Removed,
+    /// No se borró a propósito: en la ruta ya no está el archivo que la operación
+    /// creó, sino otro. No es éxito (no se deshizo) ni error (no falló): se protege
+    /// un archivo ajeno a la operación de un borrado equivocado.
+    Skipped,
+    /// No se pudo borrar.
+    Failed(String),
+}
+
 /// Removes a path created by the undone operation. Goes through the trash so an
 /// undo can itself never destroy data irrecoverably; falls back to a hard
 /// delete (and then to pkexec) when the trash is unavailable.
-fn remove_created(path: &Path) -> Result<(), String> {
+///
+/// `expected` es la identidad que el archivo tenía cuando la operación lo creó. Con
+/// pilas de deshacer por ventana, otra ventana puede haber borrado ese archivo y
+/// puesto uno nuevo en la misma ruta; sin este control, deshacer borraría el archivo
+/// equivocado (pérdida de datos). Por eso, si hay identidad registrada y en la ruta
+/// hay OTRO archivo, no se toca. `None` (no se pudo leer al apilar, o inversa de un
+/// restaurar) borra por ruta, como antes.
+fn remove_created(path: &Path, expected: Option<FileIdentity>) -> RemoveOutcome {
     if !path.exists() {
-        return Ok(());
+        // La ruta ya no tiene nada: deshacer la creación es un no-op, como antes.
+        return RemoveOutcome::Removed;
+    }
+
+    if let Some(expected) = expected {
+        // Sólo se compara cuando se puede leer la identidad actual; si no se puede,
+        // se procede como antes (no empeora el caso que ya existía sin este control).
+        if let Some(current) = FileIdentity::of(path) {
+            if current != expected {
+                return RemoveOutcome::Skipped;
+            }
+        }
     }
 
     if trash::delete(path).is_ok() {
-        return Ok(());
+        return RemoveOutcome::Removed;
     }
 
     let result = if path.is_dir() {
@@ -196,12 +276,15 @@ fn remove_created(path: &Path) -> Result<(), String> {
     };
 
     match result {
-        Ok(()) => Ok(()),
+        Ok(()) => RemoveOutcome::Removed,
         Err(error) => {
             if polkit::is_permission_denied(&error) {
-                polkit::remove_with_pkexec(path)
+                match polkit::remove_with_pkexec(path) {
+                    Ok(()) => RemoveOutcome::Removed,
+                    Err(error) => RemoveOutcome::Failed(error),
+                }
             } else {
-                Err(error)
+                RemoveOutcome::Failed(error)
             }
         }
     }
@@ -365,19 +448,21 @@ struct ActionOutcome {
 fn apply_action(action: &UndoAction) -> ActionOutcome {
     let mut undone_count = 0usize;
     let mut failed_count = 0usize;
+    let mut skipped_count = 0usize;
     let mut last_error: Option<String> = None;
     let mut affected: Vec<String> = Vec::new();
 
     match action {
         UndoAction::RemoveCreated { paths } => {
-            for path in paths {
+            for (path, expected) in paths {
                 if let Some(parent) = parent_of(path) {
                     affected.push(parent);
                 }
 
-                match remove_created(path) {
-                    Ok(()) => undone_count += 1,
-                    Err(error) => {
+                match remove_created(path, *expected) {
+                    RemoveOutcome::Removed => undone_count += 1,
+                    RemoveOutcome::Skipped => skipped_count += 1,
+                    RemoveOutcome::Failed(error) => {
                         failed_count += 1;
                         last_error = Some(error);
                     }
@@ -421,6 +506,16 @@ fn apply_action(action: &UndoAction) -> ActionOutcome {
                 }
             }
         }
+    }
+
+    // Si no se deshizo ni falló nada pero se omitió borrar algo, la operación no
+    // perdió datos a propósito: se deja constancia para la UI, que de otro modo
+    // vería un deshacer sin efecto y sin motivo.
+    if undone_count == 0 && failed_count == 0 && skipped_count > 0 {
+        last_error = Some(
+            "No se deshizo la creación: en la ruta hay otro archivo, no el creado (se protegió para no perder datos)"
+                .to_string(),
+        );
     }
 
     affected.sort();
@@ -862,7 +957,7 @@ pub(crate) mod tests {
     fn la_inversa_de_crear_es_restaurar_de_la_papelera_desde_ese_momento() {
         let inversa = inverse_action(
             &UndoAction::RemoveCreated {
-                paths: vec![ruta("/a"), ruta("/b")],
+                paths: vec![(ruta("/a"), None), (ruta("/b"), None)],
             },
             1234,
         );
@@ -890,7 +985,7 @@ pub(crate) mod tests {
         );
 
         match inversa {
-            UndoAction::RemoveCreated { paths } => assert_eq!(paths, [ruta("/a")]),
+            UndoAction::RemoveCreated { paths } => assert_eq!(paths, [(ruta("/a"), None)]),
             otra => panic!("se esperaba RemoveCreated, salió {otra:?}"),
         }
     }
@@ -929,14 +1024,17 @@ pub(crate) mod tests {
         let ida_y_vuelta = inverse_action(
             &inverse_action(
                 &UndoAction::RemoveCreated {
-                    paths: creadas.clone(),
+                    paths: creadas.iter().map(|p| (p.clone(), None)).collect(),
                 },
                 10,
             ),
             20,
         );
         match ida_y_vuelta {
-            UndoAction::RemoveCreated { paths } => assert_eq!(paths, creadas),
+            UndoAction::RemoveCreated { paths } => assert_eq!(
+                paths.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
+                creadas
+            ),
             otra => panic!("se esperaba RemoveCreated, salió {otra:?}"),
         }
 
@@ -976,7 +1074,7 @@ pub(crate) mod tests {
         }));
 
         assert!(!action_is_empty(&UndoAction::RemoveCreated {
-            paths: vec![ruta("/a")]
+            paths: vec![(ruta("/a"), None)]
         }));
         assert!(!action_is_empty(&mover(vec![(ruta("/a"), ruta("/b"))])));
         assert!(!action_is_empty(&UndoAction::RestoreFromTrash {
@@ -1127,7 +1225,7 @@ pub(crate) mod tests {
         let _papelera = PapeleraTemporal::nueva(&datos);
         let (deshacer, rehacer) = (
             con(UndoAction::RemoveCreated {
-                paths: vec![copia.clone()],
+                paths: vec![(copia.clone(), None)],
             }),
             pila(),
         );
@@ -1148,9 +1246,10 @@ pub(crate) mod tests {
         assert!(paso.success, "rehacer falló: {:?}", paso.error);
         assert_eq!(fs::read(&copia).unwrap(), b"copiado");
         match tope(&deshacer) {
-            UndoAction::RemoveCreated { paths } => {
-                assert_eq!(paths.as_slice(), std::slice::from_ref(&copia))
-            }
+            UndoAction::RemoveCreated { paths } => assert_eq!(
+                paths.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
+                [copia.clone()]
+            ),
             otra => panic!("se esperaba RemoveCreated, salió {otra:?}"),
         }
 
@@ -1321,5 +1420,117 @@ pub(crate) mod tests {
 
         clear_for(a);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Pone OTRO archivo en `ruta` sin reusar el inodo del que había: el nuevo se
+    /// crea aparte (con el original todavía vivo) y se renombra encima.
+    fn reemplazar_por_otro(ruta: &Path, contenido: &[u8]) {
+        let aparte = ruta.with_extension("otro");
+        fs::write(&aparte, contenido).unwrap();
+        fs::rename(&aparte, ruta).unwrap();
+    }
+
+    #[test]
+    fn deshacer_no_borra_el_archivo_que_otra_ventana_puso_en_la_misma_ruta() {
+        let dir = temp_dir("identidad-otro-archivo");
+        let ruta = dir.join("creado.txt");
+        fs::write(&ruta, b"el de la operacion").unwrap();
+        let identidad = FileIdentity::of(&ruta);
+        assert!(identidad.is_some());
+
+        reemplazar_por_otro(&ruta, b"el de otra ventana");
+
+        assert!(matches!(
+            remove_created(&ruta, identidad),
+            RemoveOutcome::Skipped
+        ));
+        assert_eq!(
+            fs::read(&ruta).unwrap(),
+            b"el de otra ventana",
+            "el archivo ajeno no se toca"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deshacer_borra_el_archivo_cuando_la_identidad_coincide() {
+        let raiz = temp_dir("identidad-coincide");
+        let datos = raiz.join("datos");
+        fs::create_dir_all(&datos).unwrap();
+        let ruta = raiz.join("creado.txt");
+        fs::write(&ruta, b"x").unwrap();
+        let identidad = FileIdentity::of(&ruta);
+
+        let _papelera = PapeleraTemporal::nueva(&datos);
+        let resultado = remove_created(&ruta, identidad);
+        drop(_papelera);
+
+        assert!(matches!(resultado, RemoveOutcome::Removed));
+        assert!(!ruta.exists());
+        let _ = fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn deshacer_una_ruta_ausente_es_un_no_op_y_no_un_salto() {
+        let dir = temp_dir("identidad-ausente");
+        let ruta = dir.join("no-esta.txt");
+        fs::write(&ruta, b"x").unwrap();
+        let identidad = FileIdentity::of(&ruta);
+        fs::remove_file(&ruta).unwrap();
+
+        assert!(matches!(
+            remove_created(&ruta, identidad),
+            RemoveOutcome::Removed
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn si_todas_las_rutas_se_saltan_el_deshacer_falla_con_mensaje_y_no_apila_la_inversa() {
+        let dir = temp_dir("todas-saltadas");
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        let accion = UndoAction::remove_created(vec![a.clone(), b.clone()]);
+        reemplazar_por_otro(&a, b"ajeno a");
+        reemplazar_por_otro(&b, b"ajeno b");
+        let (deshacer, rehacer) = (con(accion), pila());
+
+        let paso = run_step(&deshacer, &rehacer, "x");
+
+        assert!(!paso.success);
+        assert_eq!((paso.undone_count, paso.failed_count), (0, 0));
+        assert!(paso.error.is_some(), "la UI necesita el motivo");
+        assert_eq!(profundidad(&rehacer), 0, "no se apila la inversa");
+        assert!(a.exists() && b.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn si_solo_algunas_rutas_se_saltan_el_deshacer_sigue_siendo_exitoso() {
+        let raiz = temp_dir("saltadas-parcial");
+        let datos = raiz.join("datos");
+        fs::create_dir_all(&datos).unwrap();
+        let (propia, ajena) = (raiz.join("propia.txt"), raiz.join("ajena.txt"));
+        fs::write(&propia, b"p").unwrap();
+        fs::write(&ajena, b"a").unwrap();
+        let accion = UndoAction::remove_created(vec![propia.clone(), ajena.clone()]);
+        reemplazar_por_otro(&ajena, b"de otra ventana");
+        let (deshacer, rehacer) = (con(accion), pila());
+
+        let _papelera = PapeleraTemporal::nueva(&datos);
+        let paso = run_step(&deshacer, &rehacer, "x");
+        drop(_papelera);
+
+        assert!(paso.success, "falló: {:?}", paso.error);
+        assert_eq!((paso.undone_count, paso.failed_count), (1, 0));
+        assert!(!propia.exists());
+        assert_eq!(fs::read(&ajena).unwrap(), b"de otra ventana");
+        assert_eq!(profundidad(&rehacer), 1);
+
+        let _ = fs::remove_dir_all(&raiz);
     }
 }

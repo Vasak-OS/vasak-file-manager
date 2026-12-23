@@ -380,6 +380,7 @@ notifications:
   renamedCountOther: "Se renombraron {0} elementos"
   failedToRenameItems: No se pudieron renombrar los elementos
   failedToRenameItem: Error al renombrar el elemento
+  failedToOpenNewWindow: No se pudo abrir una nueva ventana
   removedFromFavorites: Eliminado de Favoritos
   addedToFavorites: Agregado a Favoritos
   pathCopied: Ruta copiada al portapapeles

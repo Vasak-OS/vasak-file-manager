@@ -13,6 +13,7 @@ import ClipboardToolbarComponent from '@/components/navigator/ClipboardToolbarCo
 import ResizableHandle from '@/components/ui/ResizableHandle.vue';
 import ResizablePanel from '@/components/ui/ResizablePanel.vue';
 import ResizablePanelGroup from '@/components/ui/ResizablePanelGroup.vue';
+import { toast } from '@/components/ui/toast/toaster';
 import { useWindowColumns } from '@/composables/use-window-columns';
 import { useClipboardStore } from '@/stores/runtime/clipboard';
 import { useDirSizesStore } from '@/stores/runtime/dir-sizes';
@@ -562,8 +563,29 @@ async function handleOpenNewTabShortcut() {
 	await workspacesStore.openNewTabGroup(currentActivePath.value);
 }
 
+// Ruta de la pestaña enfocada: en vista dividida `currentActivePath` es la de la
+// última navegación, no la del panel enfocado.
+function getFocusedPanePath(): string | undefined {
+	if (isSplitView.value && activeTabId.value) {
+		const activeTab = workspacesStore.currentTabGroup?.find((tab) => tab.id === activeTabId.value);
+
+		if (activeTab?.path) {
+			return activeTab.path;
+		}
+	}
+
+	return currentActivePath.value;
+}
+
 async function handleOpenNewWindowShortcut() {
-	await invoke('open_new_window', { path: currentActivePath.value });
+	try {
+		await invoke('open_new_window', { path: getFocusedPanePath() });
+	} catch (error) {
+		toast.error({
+			title: 'notifications.failedToOpenNewWindow',
+			description: String(error),
+		});
+	}
 }
 
 async function handleOpenTerminalShortcut() {

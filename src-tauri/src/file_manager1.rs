@@ -60,7 +60,17 @@ pub fn route<R: Runtime>(app: &AppHandle<R>, paths: &[PathBuf]) {
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
 
-    match window::pick_target_window(app) {
+    // Elegir una ventana viva a la que dirigir el aviso. La elegida puede cerrarse
+    // entre que se la elige y que se la va a usar, así que sólo se devuelve un label
+    // que se confirmó vivo: nunca se emite a un label muerto —una `main` viva no
+    // recibiría nada—. Si no queda ninguna, se siembra una ventana nueva con las
+    // rutas, para que un pedido externo no se pierda mientras haya backend vivo.
+    let target = resolve_live_target(
+        || window::pick_target_window(app),
+        |label| app.get_webview_window(label).is_some(),
+    );
+
+    match target {
         Some(label) => {
             if let Some(window) = app.get_webview_window(&label) {
                 let _ = window.unminimize();
@@ -72,6 +82,28 @@ pub fn route<R: Runtime>(app: &AppHandle<R>, paths: &[PathBuf]) {
             if let Err(error) = window::open_window_with_paths(app, as_strings) {
                 log::warn!("No se pudo abrir una ventana para las rutas entrantes: {error}");
             }
+        }
+    }
+}
+
+/// Repite `pick` hasta obtener un label que `exists` confirme vivo, y lo devuelve.
+/// La ventana elegida puede cerrarse entre que se la elige y que se la usa; por eso
+/// se vuelve a elegir mientras `pick` dé un label que `exists` no confirma. Devuelve
+/// `None` en cuanto `pick` no da ninguno (el caller siembra una ventana nueva). El
+/// lazo termina porque las ventanas sólo salen del registro al cerrarse.
+fn resolve_live_target(
+    mut pick: impl FnMut() -> Option<String>,
+    exists: impl Fn(&str) -> bool,
+) -> Option<String> {
+    loop {
+        match pick() {
+            Some(label) => {
+                if exists(&label) {
+                    return Some(label);
+                }
+                // La elegida ya no está; elegir otra.
+            }
+            None => return None,
         }
     }
 }
@@ -381,6 +413,35 @@ mod tests {
         );
     }
 
+    /// Sin `main` ni foco, el destino es alguna ventana que EXISTE: el aviso le
+    /// llega a una sola de ellas y no se siembra una ventana de más.
+    #[test]
+    fn route_sin_principal_emite_a_una_ventana_viva_y_no_siembra_otra() {
+        let app = tauri::test::mock_app();
+        let recibidos: Vec<Arc<Mutex<u32>>> = (0..3).map(|_| Arc::new(Mutex::new(0))).collect();
+        let ventanas: Vec<_> = (0..3)
+            .map(|n| {
+                tauri::WebviewWindowBuilder::new(
+                    &app,
+                    format!("fm-vivo-{n}"),
+                    tauri::WebviewUrl::default(),
+                )
+                .build()
+                .unwrap()
+            })
+            .collect();
+        for (ventana, contador) in ventanas.iter().zip(&recibidos) {
+            let contador = contador.clone();
+            ventana.listen(OPEN_PATHS_EVENT, move |_| *contador.lock().unwrap() += 1);
+        }
+
+        route(app.handle(), &[PathBuf::from("/a")]);
+
+        let total: u32 = recibidos.iter().map(|c| *c.lock().unwrap()).sum();
+        assert_eq!(total, 1, "lo recibe exactamente una ventana viva");
+        assert_eq!(app.webview_windows().len(), 3, "no se siembra otra ventana");
+    }
+
     /// Lo que no existe no aporta ruta, y el resto sí: una URI rota no tira abajo
     /// las buenas.
     #[test]
@@ -389,5 +450,24 @@ mod tests {
         let buena = format!("file://{}", dir.to_str().unwrap());
         let mala = "file:///no/existe/nada".to_string();
         assert_eq!(resolve_uris(&[mala, buena]), vec![dir]);
+    }
+
+    #[test]
+    fn resolve_live_target_salta_los_labels_muertos_y_devuelve_uno_vivo() {
+        let mut candidatos = vec!["fm-vivo", "fm-muerto"];
+        let elegido = resolve_live_target(
+            || candidatos.pop().map(String::from),
+            |label| label == "fm-vivo",
+        );
+
+        assert_eq!(elegido.as_deref(), Some("fm-vivo"));
+    }
+
+    #[test]
+    fn resolve_live_target_sin_ningun_vivo_da_none() {
+        let mut candidatos = vec!["fm-a", "fm-b"];
+        let elegido = resolve_live_target(|| candidatos.pop().map(String::from), |_| false);
+
+        assert_eq!(elegido, None);
     }
 }

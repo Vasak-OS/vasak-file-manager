@@ -270,9 +270,7 @@ fn supervise_compression<R: Runtime>(
                 "compress",
                 1,
                 false,
-                undo::UndoAction::RemoveCreated {
-                    paths: vec![archive_path.to_path_buf()],
-                },
+                undo::UndoAction::remove_created(vec![archive_path.to_path_buf()]),
             );
 
             CompressResult {

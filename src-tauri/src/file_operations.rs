@@ -894,7 +894,7 @@ pub(crate) fn copy_items_impl<R: Runtime>(
         "copy",
         created.len(),
         partial_undo,
-        undo::UndoAction::RemoveCreated { paths: created },
+        undo::UndoAction::remove_created(created),
     );
 
     FileOperationResult {
@@ -1622,7 +1622,7 @@ pub(crate) fn link_items_core(
             "link",
             created.len(),
             false,
-            undo::UndoAction::RemoveCreated { paths: created },
+            undo::UndoAction::remove_created(created),
         );
     }
 
@@ -2011,9 +2011,7 @@ pub(crate) fn create_item_core(
                 "create",
                 1,
                 false,
-                undo::UndoAction::RemoveCreated {
-                    paths: vec![dest_path],
-                },
+                undo::UndoAction::remove_created(vec![dest_path]),
             );
 
             FileOperationResult {
