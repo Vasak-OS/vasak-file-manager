@@ -109,12 +109,12 @@ fn route_dirige_el_aviso_a_la_ventana_elegida_y_no_hace_broadcast() {
     let route = cuerpo_de(&fuente, "pub fn route<");
 
     assert!(
-        route.contains("pick_target_window"),
-        "route elige la ventana destino"
+        route.contains("pick_target_window") && route.contains("resolve_live_target"),
+        "route elige la ventana destino y confirma que sigue viva"
     );
     assert!(
-        route.contains("emit_to(&label, OPEN_PATHS_EVENT"),
-        "el aviso se dirige a la ventana elegida con emit_to"
+        route.contains("emit_to(window.label(), OPEN_PATHS_EVENT"),
+        "el aviso se dirige con emit_to al handle de la ventana elegida"
     );
     assert!(
         !route.contains("app.emit(OPEN_PATHS_EVENT"),

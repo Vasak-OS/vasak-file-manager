@@ -748,8 +748,10 @@ pub(crate) fn copy_items_impl<R: Runtime>(
     let progress = CopyProgress::new(&app, &operation_id, total, total_bytes);
 
     // Undo bookkeeping: only paths we actually created are recorded, so undoing
-    // never deletes something that was already there (see `replaced_existing`).
-    let mut created: Vec<PathBuf> = Vec::new();
+    // never deletes something that was already there (see `replaced_existing`). Se
+    // guarda la identidad de cada archivo capturada ni bien se crea (no al cierre),
+    // para cerrar la ventana TOCTOU con otra ventana que lo reemplace.
+    let mut created: Vec<(PathBuf, Option<undo::FileIdentity>)> = Vec::new();
     let mut partial_undo = false;
 
     // Lo que necesita privilegios se junta y se eleva una sola vez al final: una
@@ -836,7 +838,9 @@ pub(crate) fn copy_items_impl<R: Runtime>(
                     // copy on undo would not bring it back, so leave it alone.
                     partial_undo = true;
                 } else {
-                    created.push(dest_path);
+                    // Identidad ni bien se crea: cierra el TOCTOU creación→captura.
+                    let identity = undo::FileIdentity::of(&dest_path);
+                    created.push((dest_path, identity));
                 }
             }
             Err(error) if polkit::is_permission_denied(&error) => {
@@ -870,7 +874,9 @@ pub(crate) fn copy_items_impl<R: Runtime>(
                     if item.replaced_existing {
                         partial_undo = true;
                     } else {
-                        created.push(item.dest_path);
+                        // Identidad ni bien se crea (acá, tras el cp elevado OK).
+                        let identity = undo::FileIdentity::of(&item.dest_path);
+                        created.push((item.dest_path, identity));
                     }
                 }
                 Err(error) => {
@@ -894,7 +900,7 @@ pub(crate) fn copy_items_impl<R: Runtime>(
         "copy",
         created.len(),
         partial_undo,
-        undo::UndoAction::remove_created(created),
+        undo::UndoAction::remove_created_identified(created),
     );
 
     FileOperationResult {
@@ -1565,7 +1571,7 @@ pub(crate) fn link_items_core(
         };
     }
 
-    let mut created: Vec<PathBuf> = Vec::new();
+    let mut created: Vec<(PathBuf, Option<undo::FileIdentity>)> = Vec::new();
     let mut failed_count: u32 = 0;
     let mut last_error: Option<String> = None;
 
@@ -1603,7 +1609,11 @@ pub(crate) fn link_items_core(
         // Apunta a la ruta absoluta del origen (los `source_path` ya lo son): así
         // el enlace no queda roto si se lo abre desde otro directorio.
         match std::os::unix::fs::symlink(source, &dest_path) {
-            Ok(()) => created.push(dest_path),
+            Ok(()) => {
+                // Identidad del enlace recién creado (no se re-statea al cierre).
+                let identity = undo::FileIdentity::of(&dest_path);
+                created.push((dest_path, identity));
+            }
             Err(error) => {
                 failed_count += 1;
                 last_error = Some(error.to_string());
@@ -1622,7 +1632,7 @@ pub(crate) fn link_items_core(
             "link",
             created.len(),
             false,
-            undo::UndoAction::remove_created(created),
+            undo::UndoAction::remove_created_identified(created),
         );
     }
 
@@ -2006,12 +2016,14 @@ pub(crate) fn create_item_core(
 
     match result {
         Ok(()) => {
+            // Identidad del ítem recién creado, en el acto (no se re-statea al cierre).
+            let identity = undo::FileIdentity::of(&dest_path);
             undo::push(
                 label,
                 "create",
                 1,
                 false,
-                undo::UndoAction::remove_created(vec![dest_path]),
+                undo::UndoAction::remove_created_identified(vec![(dest_path, identity)]),
             );
 
             FileOperationResult {
@@ -5026,6 +5038,80 @@ mod tests {
         );
         crate::undo::tests::clear_undo_history();
         cleanup(&dir);
+    }
+
+    /// La entrada de deshacer de una creación lleva la identidad del archivo que la
+    /// operación creó: si otra ventana lo reemplaza por otro inodo, deshacer lo
+    /// salta en vez de borrar el ajeno.
+    #[test]
+    fn deshacer_una_creacion_no_borra_el_archivo_que_otra_ventana_puso_en_su_lugar() {
+        let _pilas = pilas();
+        crate::undo::tests::clear_undo_history();
+        let raiz = scratch("creacion-identidad");
+        let datos = raiz.join("datos");
+        std::fs::create_dir_all(&datos).unwrap();
+        let dir = raiz.join("carpeta");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let result = create_item_core(
+            dir.to_string_lossy().into_owned(),
+            "nuevo.txt".to_string(),
+            false,
+            None,
+            crate::undo::tests::ETIQUETA,
+        );
+        assert!(result.success, "{:?}", result.error);
+        let creado = dir.join("nuevo.txt");
+
+        // Otra ventana lo cambia por otro archivo (otro inodo) en la misma ruta.
+        let aparte = dir.join("nuevo.otro");
+        std::fs::write(&aparte, b"de otra ventana").unwrap();
+        std::fs::rename(&aparte, &creado).unwrap();
+
+        let _papelera = crate::undo::tests::PapeleraTemporal::nueva(&datos);
+        let paso = crate::undo::tests::undo_last_operation();
+        drop(_papelera);
+
+        assert!(
+            !paso.success,
+            "no se deshizo nada: en la ruta hay otro archivo"
+        );
+        assert!(paso.error.is_some(), "la UI necesita el motivo");
+        assert_eq!(std::fs::read(&creado).unwrap(), b"de otra ventana");
+
+        crate::undo::tests::clear_undo_history();
+        cleanup(&raiz);
+    }
+
+    /// El caso normal sigue andando: sin intromisión, deshacer la creación la quita.
+    #[test]
+    fn deshacer_una_creacion_sin_intromision_quita_lo_creado() {
+        let _pilas = pilas();
+        crate::undo::tests::clear_undo_history();
+        let raiz = scratch("creacion-identidad-ok");
+        let datos = raiz.join("datos");
+        std::fs::create_dir_all(&datos).unwrap();
+        let dir = raiz.join("carpeta");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let result = create_item_core(
+            dir.to_string_lossy().into_owned(),
+            "nuevo.txt".to_string(),
+            false,
+            None,
+            crate::undo::tests::ETIQUETA,
+        );
+        assert!(result.success, "{:?}", result.error);
+
+        let _papelera = crate::undo::tests::PapeleraTemporal::nueva(&datos);
+        let paso = crate::undo::tests::undo_last_operation();
+        drop(_papelera);
+
+        assert!(paso.success, "{:?}", paso.error);
+        assert!(!dir.join("nuevo.txt").exists());
+
+        crate::undo::tests::clear_undo_history();
+        cleanup(&raiz);
     }
 
     fn progress(processed: usize, total: usize, pb: u64, tb: u64) -> OperationProgress {

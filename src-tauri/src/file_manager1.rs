@@ -13,7 +13,7 @@
 
 use std::path::PathBuf;
 
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 
 use crate::startup_path;
 use crate::window;
@@ -61,22 +61,24 @@ pub fn route<R: Runtime>(app: &AppHandle<R>, paths: &[PathBuf]) {
         .collect();
 
     // Elegir una ventana viva a la que dirigir el aviso. La elegida puede cerrarse
-    // entre que se la elige y que se la va a usar, así que sólo se devuelve un label
-    // que se confirmó vivo: nunca se emite a un label muerto —una `main` viva no
-    // recibiría nada—. Si no queda ninguna, se siembra una ventana nueva con las
-    // rutas, para que un pedido externo no se pierda mientras haya backend vivo.
+    // entre que se la elige y que se la va a usar, así que se devuelve el handle ya
+    // obtenido en el mismo paso en que se lo confirma presente: nunca se emite a un
+    // label muerto —una `main` viva no recibiría nada—. Si no queda ninguna, se
+    // siembra una ventana nueva con las rutas, para que un pedido externo no se
+    // pierda mientras haya backend vivo.
     let target = resolve_live_target(
         || window::pick_target_window(app),
-        |label| app.get_webview_window(label).is_some(),
+        |label| app.get_webview_window(label),
     );
 
     match target {
-        Some(label) => {
-            if let Some(window) = app.get_webview_window(&label) {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
-            let _ = app.emit_to(&label, OPEN_PATHS_EVENT, as_strings);
+        Some(window) => {
+            // Enfocar y emitir van sobre ESE handle, sin una segunda consulta por
+            // label que pudiera encontrarlo ya cerrado y perder el pedido en vez de
+            // haberlo redirigido a otra ventana viva.
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+            let _ = window.emit_to(window.label(), OPEN_PATHS_EVENT, as_strings);
         }
         None => {
             if let Err(error) = window::open_window_with_paths(app, as_strings) {
@@ -86,25 +88,26 @@ pub fn route<R: Runtime>(app: &AppHandle<R>, paths: &[PathBuf]) {
     }
 }
 
-/// Repite `pick` hasta obtener un label que `exists` confirme vivo, y lo devuelve.
-/// La ventana elegida puede cerrarse entre que se la elige y que se la usa; por eso
-/// se vuelve a elegir mientras `pick` dé un label que `exists` no confirma. Devuelve
-/// `None` en cuanto `pick` no da ninguno (el caller siembra una ventana nueva). El
-/// lazo termina porque las ventanas sólo salen del registro al cerrarse.
-fn resolve_live_target(
+/// Repite `pick` hasta que `get` devuelva un handle vivo para el label elegido, y
+/// devuelve ESE handle (no sólo el label). La ventana elegida puede cerrarse entre
+/// que se la elige y que se la usa; devolver el `WebviewWindow` ya obtenido en el
+/// mismo paso en que se lo confirma presente deja que el caller enfoque y emita sobre
+/// él sin una segunda consulta por label que podría encontrarlo ya cerrado. Se vuelve
+/// a elegir mientras `pick` dé un label que `get` no resuelve; devuelve `None` en
+/// cuanto `pick` no da ninguno (el caller siembra una ventana nueva). El lazo termina
+/// porque las ventanas sólo salen del registro al cerrarse.
+fn resolve_live_target<R: Runtime>(
     mut pick: impl FnMut() -> Option<String>,
-    exists: impl Fn(&str) -> bool,
-) -> Option<String> {
+    get: impl Fn(&str) -> Option<WebviewWindow<R>>,
+) -> Option<WebviewWindow<R>> {
     loop {
-        match pick() {
-            Some(label) => {
-                if exists(&label) {
-                    return Some(label);
-                }
-                // La elegida ya no está; elegir otra.
-            }
-            None => return None,
+        // `?`: en cuanto `pick` no da ningún label, se devuelve `None` y el caller
+        // siembra una ventana nueva.
+        let label = pick()?;
+        if let Some(window) = get(&label) {
+            return Some(window);
         }
+        // La elegida ya no está; elegir otra.
     }
 }
 
@@ -454,20 +457,55 @@ mod tests {
 
     #[test]
     fn resolve_live_target_salta_los_labels_muertos_y_devuelve_uno_vivo() {
+        let app = tauri::test::mock_app();
+        tauri::WebviewWindowBuilder::new(&app, "fm-vivo", tauri::WebviewUrl::default())
+            .build()
+            .unwrap();
         let mut candidatos = vec!["fm-vivo", "fm-muerto"];
         let elegido = resolve_live_target(
             || candidatos.pop().map(String::from),
-            |label| label == "fm-vivo",
+            |label| app.get_webview_window(label),
         );
 
-        assert_eq!(elegido.as_deref(), Some("fm-vivo"));
+        assert_eq!(
+            elegido.map(|w| w.label().to_string()).as_deref(),
+            Some("fm-vivo")
+        );
     }
 
     #[test]
     fn resolve_live_target_sin_ningun_vivo_da_none() {
         let mut candidatos = vec!["fm-a", "fm-b"];
-        let elegido = resolve_live_target(|| candidatos.pop().map(String::from), |_| false);
+        let elegido = resolve_live_target(
+            || candidatos.pop().map(String::from),
+            |_| None::<tauri::WebviewWindow<tauri::test::MockRuntime>>,
+        );
 
-        assert_eq!(elegido, None);
+        assert!(elegido.is_none());
+    }
+
+    /// Cada label elegido se consulta una sola vez y lo que se devuelve es el handle
+    /// que esa consulta dio: no hay una segunda consulta por label que pueda
+    /// encontrarlo ya cerrado.
+    #[test]
+    fn resolve_live_target_consulta_cada_label_una_vez_y_devuelve_ese_handle() {
+        let app = tauri::test::mock_app();
+        for label in ["fm-a", "fm-b"] {
+            tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::default())
+                .build()
+                .unwrap();
+        }
+        let consultas = std::cell::RefCell::new(Vec::<String>::new());
+        let mut candidatos = vec!["fm-b", "fm-a", "fm-muerto"];
+        let elegido = resolve_live_target(
+            || candidatos.pop().map(String::from),
+            |label| {
+                consultas.borrow_mut().push(label.to_string());
+                app.get_webview_window(label)
+            },
+        );
+
+        assert_eq!(elegido.unwrap().label(), "fm-a");
+        assert_eq!(*consultas.borrow(), ["fm-muerto", "fm-a"]);
     }
 }

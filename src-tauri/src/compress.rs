@@ -265,12 +265,18 @@ fn supervise_compression<R: Runtime>(
 
     match status {
         Some(status) if status.success() => {
+            // Identidad del archivo recién generado, apenas el archivador termina OK
+            // (no se re-statea al cierre): cierra el TOCTOU creación→captura.
+            let identity = undo::FileIdentity::of(archive_path);
             undo::push(
                 label,
                 "compress",
                 1,
                 false,
-                undo::UndoAction::remove_created(vec![archive_path.to_path_buf()]),
+                undo::UndoAction::remove_created_identified(vec![(
+                    archive_path.to_path_buf(),
+                    identity,
+                )]),
             );
 
             CompressResult {
