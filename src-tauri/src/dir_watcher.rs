@@ -72,6 +72,27 @@ fn try_register(
     true
 }
 
+/// Quita del registro la entrada de este watcher sólo si sigue siendo la suya:
+/// compara por identidad de `Arc` la señal de parada guardada contra la de este
+/// hilo. Si la ventana des-vigiló y re-vigiló la misma ruta antes de que este hilo
+/// saliera, la entrada bajo esa clave ya es la del reemplazo (otra `Arc`): borrarla
+/// lo dejaría corriendo sin registro —`unwatch_directory` y el cierre de ventana no
+/// lo encontrarían, las invalidaciones de ancestro lo saltarían y otro `watch`
+/// podría arrancar un watcher duplicado—. Pura, para probar sin montar el hilo.
+fn remove_if_owned(
+    registry: &mut WatcherRegistry,
+    key: &(String, String),
+    own_stop_signal: &Arc<Mutex<bool>>,
+) {
+    let is_own = registry
+        .watchers
+        .get(key)
+        .is_some_and(|handle| Arc::ptr_eq(&handle.stop_signal, own_stop_signal));
+    if is_own {
+        registry.watchers.remove(key);
+    }
+}
+
 fn is_relevant_event(kind: &EventKind) -> bool {
     matches!(
         kind,
@@ -272,7 +293,7 @@ pub async fn watch_directory(window: WebviewWindow, path: String) -> Result<(), 
             Err(err) => {
                 log::error!("Failed to create watcher for {}: {}", path_for_thread, err);
                 if let Ok(mut registry) = ACTIVE_WATCHERS.lock() {
-                    registry.watchers.remove(&key_for_thread);
+                    remove_if_owned(&mut registry, &key_for_thread, &stop_signal_clone);
                 }
                 return;
             }
@@ -281,7 +302,7 @@ pub async fn watch_directory(window: WebviewWindow, path: String) -> Result<(), 
         if let Err(err) = watcher.watch(&watch_path, RecursiveMode::NonRecursive) {
             log::error!("Failed to watch {}: {}", path_for_thread, err);
             if let Ok(mut registry) = ACTIVE_WATCHERS.lock() {
-                registry.watchers.remove(&key_for_thread);
+                remove_if_owned(&mut registry, &key_for_thread, &stop_signal_clone);
             }
             return;
         }
@@ -400,7 +421,7 @@ pub async fn watch_directory(window: WebviewWindow, path: String) -> Result<(), 
         flush_pending_ancestors_on_exit(&app_handle, &pending_ancestors, &label_for_thread);
 
         if let Ok(mut registry) = ACTIVE_WATCHERS.lock() {
-            registry.watchers.remove(&key_for_thread);
+            remove_if_owned(&mut registry, &key_for_thread, &stop_signal_clone);
         }
     });
 
@@ -880,5 +901,29 @@ mod tests {
 
         queue_ancestors_while_pending(&mut pendientes, vec!["/r".to_string()], "rename");
         assert_eq!(pendientes, vec!["/r".to_string()]);
+    }
+
+    #[test]
+    fn un_re_watch_no_deja_que_el_hilo_viejo_borre_la_entrada_del_reemplazo() {
+        let mut registry = WatcherRegistry {
+            watchers: HashMap::new(),
+            closed: HashSet::new(),
+        };
+        let key = ("fm-1".to_string(), "/x".to_string());
+        let (handle_reemplazo, senal_reemplazo) = handle();
+        let senal_hilo_viejo = Arc::new(Mutex::new(false));
+        registry.watchers.insert(key.clone(), handle_reemplazo);
+
+        remove_if_owned(&mut registry, &key, &senal_hilo_viejo);
+        assert!(
+            registry.watchers.contains_key(&key),
+            "el hilo viejo no debe borrar la entrada del reemplazo"
+        );
+
+        remove_if_owned(&mut registry, &key, &senal_reemplazo);
+        assert!(
+            !registry.watchers.contains_key(&key),
+            "el dueño real sí borra su entrada"
+        );
     }
 }
