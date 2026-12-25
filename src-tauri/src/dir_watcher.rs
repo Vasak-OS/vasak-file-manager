@@ -105,6 +105,21 @@ fn queue_ancestors_while_pending(pending: &mut Vec<String>, changed: Vec<String>
     }
 }
 
+/// Al salir del loop del watcher —parada pedida o canal cerrado— hay que vaciar
+/// los ancestros que hubieran quedado encolados por un rename diferido: el buffer
+/// es local del hilo y se perdería, dejando a la ventana descendiente en una ruta
+/// que ya no existe. Separado del cuerpo del hilo para poder probar el drenaje de
+/// salida sin montar el watcher real.
+fn flush_pending_ancestors_on_exit<R: Runtime>(
+    app: &AppHandle<R>,
+    pending: &[String],
+    owner_label: &str,
+) {
+    if !pending.is_empty() {
+        notify_descendant_windows(app, pending, owner_label);
+    }
+}
+
 /// En una emisión inmediata, combina los ancestros ya acumulados con los del
 /// evento actual y devuelve la lista completa a avisar, dejando `pending` vacío.
 /// Drenar acá es clave: si no, un evento que dispara la emisión sin invalidar
@@ -381,6 +396,8 @@ pub async fn watch_directory(window: WebviewWindow, path: String) -> Result<(), 
                 }
             }
         }
+
+        flush_pending_ancestors_on_exit(&app_handle, &pending_ancestors, &label_for_thread);
 
         if let Ok(mut registry) = ACTIVE_WATCHERS.lock() {
             registry.watchers.remove(&key_for_thread);
@@ -752,6 +769,59 @@ mod tests {
             "la descendiente sí"
         );
         assert_eq!(contadores[2].load(Ordering::SeqCst), 0, "la ajena no");
+        let payload = payloads[1].lock().unwrap()[0].clone();
+        assert!(
+            payload.contains("\"watchedPath\":\"/work/parent\""),
+            "{payload}"
+        );
+        assert!(payload.contains("ancestor-change"), "{payload}");
+    }
+
+    #[test]
+    fn al_parar_el_watcher_se_avisan_los_ancestros_que_quedaron_encolados() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tauri::test::mock_app;
+        use tauri::{Listener, WebviewUrl, WebviewWindowBuilder};
+
+        let app = mock_app();
+        let etiquetas = ["fm-owner-9102", "fm-desc-9102"];
+        let mut contadores = Vec::new();
+        let mut payloads = Vec::new();
+        for etiqueta in etiquetas {
+            let ventana = WebviewWindowBuilder::new(&app, etiqueta, WebviewUrl::default())
+                .build()
+                .unwrap();
+            let contador = Arc::new(AtomicUsize::new(0));
+            let recibidos = Arc::new(Mutex::new(Vec::<String>::new()));
+            let (c, r) = (Arc::clone(&contador), Arc::clone(&recibidos));
+            ventana.listen("dir-change", move |evento| {
+                c.fetch_add(1, Ordering::SeqCst);
+                r.lock().unwrap().push(evento.payload().to_string());
+            });
+            contadores.push(contador);
+            payloads.push(recibidos);
+        }
+        registrar("fm-owner-9102", "/work/");
+        registrar("fm-desc-9102", "/work/parent/child/");
+
+        // El hilo salió de su loop con un ancestro todavía encolado.
+        flush_pending_ancestors_on_exit(
+            app.handle(),
+            &["/work/parent".to_string()],
+            "fm-owner-9102",
+        );
+        // Sin nada encolado la salida no avisa a nadie.
+        flush_pending_ancestors_on_exit(app.handle(), &[], "fm-owner-9102");
+
+        for etiqueta in etiquetas {
+            stop_watchers_for_window(etiqueta);
+        }
+        assert_eq!(contadores[0].load(Ordering::SeqCst), 0, "la dueña no");
+        assert_eq!(
+            contadores[1].load(Ordering::SeqCst),
+            1,
+            "la descendiente recibe un solo aviso"
+        );
         let payload = payloads[1].lock().unwrap()[0].clone();
         assert!(
             payload.contains("\"watchedPath\":\"/work/parent\""),

@@ -144,10 +144,16 @@ onMounted(async () => {
 		unListenOpenPaths.value = await getCurrentWebviewWindow().listen<string[]>(
 			'open-paths',
 			async (event) => {
+				// El payload entero se encola antes de ceder: esperar ruta por ruta
+				// dejaría que otro evento en vivo se colara entre sus rutas. Después se
+				// espera sólo la cola de la última para reflejar que las aperturas
+				// terminaron, sin ceder en el medio del lote.
+				let tail: Promise<void> | undefined;
 				for (const path of event.payload) {
-					if (startupDrained) await enqueueOpen(path);
+					if (startupDrained) tail = enqueueOpen(path);
 					else bufferedLive.push(path);
 				}
+				if (tail) await tail;
 			}
 		);
 
@@ -159,12 +165,14 @@ onMounted(async () => {
 		// para que las siguientes ya lleguen por emisión directa.
 		const pendingExternalPaths = await invoke<string[]>('window_ready_for_paths');
 		// El lote entero se encola antes de ceder: encolar y esperar ruta por ruta
-		// dejaría que un evento en vivo entrara en el medio del lote.
-		for (const path of pendingExternalPaths ?? []) enqueueOpen(path);
+		// dejaría que un evento en vivo entrara en el medio del lote. La promesa que
+		// devuelve `enqueueOpen` ya atrapa su propio error, así que se descarta con
+		// `void` (se espera el drenaje al final de la cola, no cada apertura).
+		for (const path of pendingExternalPaths ?? []) void enqueueOpen(path);
 		// Encolado el lote, se habilitan los eventos en vivo: primero los retenidos,
 		// y de acá en más cada evento se encola directo.
 		startupDrained = true;
-		for (const path of bufferedLive) enqueueOpen(path);
+		for (const path of bufferedLive) void enqueueOpen(path);
 		bufferedLive.length = 0;
 	} catch (error: any) {
 		console.error('No se pudo escuchar las aperturas del backend', error);
