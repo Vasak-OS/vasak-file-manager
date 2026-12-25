@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{Emitter, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 
 /// El registro de watchers y el conjunto de ventanas ya cerradas, **bajo un solo
 /// lock**.
@@ -86,6 +86,93 @@ fn event_kind_to_string(kind: &EventKind) -> &'static str {
         EventKind::Modify(ModifyKind::Name(_)) => "rename",
         EventKind::Modify(ModifyKind::Data(_)) => "modify",
         _ => "change",
+    }
+}
+
+/// Un cambio que puede invalidar una ruta vigilada por otra ventana: renombrar o
+/// borrar un ancestro deja a esa ventana apuntando a una ruta que ya no existe.
+/// Crear o modificar un ancestro no saca de lugar a un descendiente, así que no
+/// hace falta invalidar a nadie.
+fn invalidates_descendants(kind: &str) -> bool {
+    matches!(kind, "rename" | "remove")
+}
+
+/// `true` si `watched` cuelga por debajo de `ancestor` (descendiente **estricto**:
+/// no la misma ruta). Normaliza la barra final —el path vigilado llega con `/`
+/// final desde el frontend y el del evento sin ella desde el sistema de archivos—
+/// y exige que el siguiente carácter tras el ancestro sea un separador, para que
+/// `/work/parentX` no cuente como descendiente de `/work/parent`.
+fn is_strict_descendant(watched: &str, ancestor: &str) -> bool {
+    let watched = watched.trim_end_matches('/');
+    let ancestor = ancestor.trim_end_matches('/');
+    if ancestor.is_empty() || watched.len() <= ancestor.len() {
+        return false;
+    }
+    watched.starts_with(ancestor) && watched.as_bytes()[ancestor.len()] == b'/'
+}
+
+/// Las ventanas —distintas de la dueña del watcher— cuyo path vigilado es
+/// descendiente estricto de alguno de los ancestros cambiados. Pura, para probar
+/// la selección sin un `AppHandle` ni ventanas de por medio. Devuelve pares
+/// `(label, ancestro)`: el ancestro va como `watchedPath` del aviso, que por ser
+/// prefijo estricto nunca coincide con el path propio de la ventana destino, así
+/// que su listener cae en la rama de `validateCurrentPath` (revalidar), no en la
+/// de refrescar la carpeta propia.
+fn affected_descendant_windows(
+    registry: &WatcherRegistry,
+    ancestors: &[String],
+    owner_label: &str,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (label, watched) in registry.watchers.keys() {
+        if label == owner_label {
+            continue;
+        }
+        if let Some(ancestor) = ancestors
+            .iter()
+            .find(|ancestor| is_strict_descendant(watched, ancestor))
+        {
+            let entry = (label.clone(), ancestor.clone());
+            if !out.contains(&entry) {
+                out.push(entry);
+            }
+        }
+    }
+    out
+}
+
+/// Avisa a las ventanas cuyo path cuelga de un ancestro renombrado o borrado para
+/// que revaliden. Con la entrega de `dir-change` dirigida sólo a la ventana dueña
+/// del watcher, el watcher **no recursivo** de una ventana que mira un descendiente
+/// no se entera del cambio del ancestro y se queda mostrando una ruta inexistente
+/// (antes, con el broadcast, recibía el evento de la otra y revalidaba). Esta es la
+/// invalidación aparte que lo repone, sin volver al broadcast.
+fn notify_descendant_windows<R: Runtime>(
+    app: &AppHandle<R>,
+    ancestors: &[String],
+    owner_label: &str,
+) {
+    if ancestors.is_empty() {
+        return;
+    }
+
+    let affected = {
+        let registry = ACTIVE_WATCHERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        affected_descendant_windows(&registry, ancestors, owner_label)
+    };
+
+    for (label, ancestor) in affected {
+        let payload = serde_json::json!({
+            "watchedPath": ancestor,
+            "changedPath": "",
+            "kind": "ancestor-change",
+        });
+
+        if let Err(err) = app.emit_to(&label, "dir-change", payload) {
+            log::error!("Failed to emit ancestor dir-change to {}: {}", label, err);
+        }
     }
 }
 
@@ -164,6 +251,10 @@ pub async fn watch_directory(window: WebviewWindow, path: String) -> Result<(), 
         let debounce_duration = Duration::from_millis(300);
         let mut last_emit_time: Option<Instant> = None;
         let mut pending_emit = false;
+        // Ancestros renombrados/borrados cuyos eventos el debounce descartó: al
+        // emitir el aviso diferido se usan para invalidar a las ventanas que miran
+        // un descendiente, que de otro modo perderían el cambio de ancestro.
+        let mut pending_ancestors: Vec<String> = Vec::new();
 
         loop {
             {
@@ -183,19 +274,24 @@ pub async fn watch_directory(window: WebviewWindow, path: String) -> Result<(), 
                     }
 
                     let now = Instant::now();
+                    let kind = event_kind_to_string(&event.kind);
+                    // Todas las rutas del evento, no sólo la primera: un rename trae
+                    // el origen y el destino, y el ancestro a invalidar puede ser
+                    // cualquiera de los dos (la ventana descendiente cuelga del
+                    // nombre viejo).
+                    let changed_paths: Vec<String> = event
+                        .paths
+                        .iter()
+                        .map(|path| normalize_path(&path.to_string_lossy()))
+                        .filter(|path| !path.is_empty())
+                        .collect();
+                    let changed_path = changed_paths.first().cloned().unwrap_or_default();
                     let should_emit = match last_emit_time {
                         Some(last_time) => now.duration_since(last_time) >= debounce_duration,
                         None => true,
                     };
 
                     if should_emit {
-                        let kind = event_kind_to_string(&event.kind);
-                        let changed_path = event
-                            .paths
-                            .first()
-                            .map(|path| normalize_path(&path.to_string_lossy()))
-                            .unwrap_or_default();
-
                         let payload = serde_json::json!({
                             "watchedPath": path_for_thread.clone(),
                             "changedPath": changed_path,
@@ -208,10 +304,23 @@ pub async fn watch_directory(window: WebviewWindow, path: String) -> Result<(), 
                             log::error!("Failed to emit dir-change event: {}", err);
                         }
 
+                        if invalidates_descendants(kind) {
+                            notify_descendant_windows(
+                                &app_handle,
+                                &changed_paths,
+                                &label_for_thread,
+                            );
+                        }
+
                         last_emit_time = Some(now);
                         pending_emit = false;
                     } else {
                         pending_emit = true;
+                        // El evento se posterga, pero el ancestro no se puede perder:
+                        // se acumula para el aviso diferido del timeout.
+                        if invalidates_descendants(kind) {
+                            pending_ancestors.extend(changed_paths);
+                        }
                     }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -228,6 +337,15 @@ pub async fn watch_directory(window: WebviewWindow, path: String) -> Result<(), 
                                     app_handle.emit_to(&label_for_thread, "dir-change", payload)
                                 {
                                     log::error!("Failed to emit dir-change event: {}", err);
+                                }
+
+                                if !pending_ancestors.is_empty() {
+                                    notify_descendant_windows(
+                                        &app_handle,
+                                        &pending_ancestors,
+                                        &label_for_thread,
+                                    );
+                                    pending_ancestors.clear();
                                 }
 
                                 last_emit_time = Some(Instant::now());
@@ -456,5 +574,168 @@ mod tests {
         assert!(registro.watchers.contains_key(&clave));
         assert!(!try_register(&mut registro, clave, h2), "ya había uno");
         assert_eq!(registro.watchers.len(), 1);
+    }
+
+    fn registro_con(ventanas: &[(&str, &str)]) -> WatcherRegistry {
+        let mut registro = registro_vacio();
+        for (label, ruta) in ventanas {
+            let (h, _) = handle();
+            registro
+                .watchers
+                .insert((label.to_string(), ruta.to_string()), h);
+        }
+        registro
+    }
+
+    #[test]
+    fn un_descendiente_estricto_se_reconoce_con_o_sin_barra_final() {
+        assert!(is_strict_descendant("/work/parent/child/", "/work/parent"));
+        assert!(is_strict_descendant("/work/parent/child", "/work/parent/"));
+        assert!(is_strict_descendant("/work/parent/a/b/c", "/work/parent"));
+    }
+
+    #[test]
+    fn la_misma_ruta_no_es_descendiente_estricto() {
+        assert!(!is_strict_descendant("/work/parent", "/work/parent"));
+        assert!(!is_strict_descendant("/work/parent/", "/work/parent"));
+        assert!(!is_strict_descendant("/work/parent", "/work/parent/"));
+    }
+
+    #[test]
+    fn un_hermano_con_prefijo_comun_no_es_descendiente() {
+        assert!(!is_strict_descendant("/work/parentX", "/work/parent"));
+        assert!(!is_strict_descendant("/work/parentX/child", "/work/parent"));
+        assert!(!is_strict_descendant("/work", "/work/parent"));
+    }
+
+    #[test]
+    fn un_ancestro_vacio_no_invalida_a_nadie() {
+        assert!(!is_strict_descendant("/work/parent", ""));
+        assert!(!is_strict_descendant("/work/parent", "/"));
+    }
+
+    #[test]
+    fn solo_renombrar_o_borrar_invalida_a_los_descendientes() {
+        assert!(invalidates_descendants("rename"));
+        assert!(invalidates_descendants("remove"));
+        assert!(!invalidates_descendants("create"));
+        assert!(!invalidates_descendants("modify"));
+        assert!(!invalidates_descendants("change"));
+    }
+
+    #[test]
+    fn solo_se_avisa_a_la_ventana_ajena_que_mira_un_descendiente() {
+        let registro = registro_con(&[
+            ("fm-A", "/work/"),
+            ("fm-B", "/work/parent/child/"),
+            ("fm-C", "/otra/"),
+        ]);
+
+        let afectadas =
+            affected_descendant_windows(&registro, &["/work/parent".to_string()], "fm-A");
+
+        assert_eq!(
+            afectadas,
+            vec![("fm-B".to_string(), "/work/parent".to_string())]
+        );
+    }
+
+    #[test]
+    fn la_ventana_duena_no_se_avisa_aunque_mire_un_descendiente() {
+        let registro = registro_con(&[
+            ("fm-A", "/work/parent/child/"),
+            ("fm-B", "/work/parent/child/"),
+        ]);
+
+        let afectadas =
+            affected_descendant_windows(&registro, &["/work/parent".to_string()], "fm-A");
+
+        assert_eq!(
+            afectadas,
+            vec![("fm-B".to_string(), "/work/parent".to_string())]
+        );
+    }
+
+    #[test]
+    fn con_varios_ancestros_cada_ventana_se_avisa_una_sola_vez() {
+        let registro = registro_con(&[
+            ("fm-B", "/work/parent/child/"),
+            ("fm-B", "/work/parent/child/deep/"),
+            ("fm-C", "/otro/x/"),
+        ]);
+
+        let mut afectadas = affected_descendant_windows(
+            &registro,
+            &[
+                "/work/parent".to_string(),
+                "/work/parent/child".to_string(),
+                "/otro".to_string(),
+            ],
+            "fm-A",
+        );
+        afectadas.sort();
+
+        // fm-B mira dos rutas bajo el mismo ancestro: un solo aviso, no dos.
+        assert_eq!(
+            afectadas,
+            vec![
+                ("fm-B".to_string(), "/work/parent".to_string()),
+                ("fm-C".to_string(), "/otro".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn sin_ancestros_no_se_avisa_a_nadie() {
+        let registro = registro_con(&[("fm-B", "/work/parent/child/")]);
+        assert!(affected_descendant_windows(&registro, &[], "fm-A").is_empty());
+    }
+
+    #[test]
+    fn el_ancestro_renombrado_avisa_solo_a_la_ventana_descendiente() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tauri::test::mock_app;
+        use tauri::{Listener, WebviewUrl, WebviewWindowBuilder};
+
+        let app = mock_app();
+        let etiquetas = ["fm-owner-9101", "fm-desc-9101", "fm-otra-9101"];
+        let mut contadores = Vec::new();
+        let mut payloads = Vec::new();
+        for etiqueta in etiquetas {
+            let ventana = WebviewWindowBuilder::new(&app, etiqueta, WebviewUrl::default())
+                .build()
+                .unwrap();
+            let contador = Arc::new(AtomicUsize::new(0));
+            let recibidos = Arc::new(Mutex::new(Vec::<String>::new()));
+            let (c, r) = (Arc::clone(&contador), Arc::clone(&recibidos));
+            ventana.listen("dir-change", move |evento| {
+                c.fetch_add(1, Ordering::SeqCst);
+                r.lock().unwrap().push(evento.payload().to_string());
+            });
+            contadores.push(contador);
+            payloads.push(recibidos);
+        }
+        registrar("fm-owner-9101", "/work/");
+        registrar("fm-desc-9101", "/work/parent/child/");
+        registrar("fm-otra-9101", "/otra/");
+
+        notify_descendant_windows(app.handle(), &["/work/parent".to_string()], "fm-owner-9101");
+
+        for etiqueta in etiquetas {
+            stop_watchers_for_window(etiqueta);
+        }
+        assert_eq!(contadores[0].load(Ordering::SeqCst), 0, "la dueña no");
+        assert_eq!(
+            contadores[1].load(Ordering::SeqCst),
+            1,
+            "la descendiente sí"
+        );
+        assert_eq!(contadores[2].load(Ordering::SeqCst), 0, "la ajena no");
+        let payload = payloads[1].lock().unwrap()[0].clone();
+        assert!(
+            payload.contains("\"watchedPath\":\"/work/parent\""),
+            "{payload}"
+        );
+        assert!(payload.contains("ancestor-change"), "{payload}");
     }
 }

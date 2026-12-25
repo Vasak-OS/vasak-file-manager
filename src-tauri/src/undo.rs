@@ -76,6 +76,45 @@ impl FileIdentity {
     }
 }
 
+/// Elige la ventana a cuya pila va una operación recién terminada. Normalmente es
+/// la dueña (`owner`); pero una operación larga —copiar, mover, borrar, comprimir—
+/// corre en un hilo aparte y puede terminar DESPUÉS de que su ventana se cerró. Su
+/// entrada de deshacer iría entonces a un label muerto, que ninguna ventana
+/// sobreviviente puede alcanzar. En ese caso la entrada pasa a una superviviente,
+/// para que el trabajo quede deshacible desde donde sí hay quién lo reciba. Pura,
+/// para probar la elección sin montar Tauri. Sin ninguna superviviente (backend a
+/// punto de salir) se cae al label original: no se pierde la entrada, sólo queda
+/// bajo un label sin ventana.
+fn choose_undo_target(owner_alive: bool, survivor: Option<&str>, owner: &str) -> String {
+    if owner_alive {
+        return owner.to_string();
+    }
+    survivor.unwrap_or(owner).to_string()
+}
+
+/// Como `push`, pero resolviendo la ventana destino contra el estado real de
+/// ventanas: si la dueña ya se cerró, la entrada va a una superviviente (ver
+/// `choose_undo_target`). Lo usan las operaciones que corren fuera del hilo
+/// principal, que son las que pueden terminar después del cierre de su ventana.
+pub fn push_targeted<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    owner: &str,
+    kind: &str,
+    item_count: usize,
+    partial: bool,
+    action: UndoAction,
+) {
+    use tauri::Manager;
+    let owner_alive = app.get_webview_window(owner).is_some();
+    let survivor = if owner_alive {
+        None
+    } else {
+        crate::window::pick_target_window(app)
+    };
+    let target = choose_undo_target(owner_alive, survivor.as_deref(), owner);
+    push(&target, kind, item_count, partial, action);
+}
+
 /// The inverse of an operation that already succeeded.
 #[derive(Debug, Clone)]
 pub enum UndoAction {
@@ -1671,5 +1710,57 @@ pub(crate) mod tests {
         assert!(!dir.exists());
 
         let _ = fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn la_duena_viva_conserva_su_entrada_de_deshacer() {
+        assert_eq!(choose_undo_target(true, Some("main"), "fm-2"), "fm-2");
+        assert_eq!(choose_undo_target(true, None, "fm-2"), "fm-2");
+    }
+
+    #[test]
+    fn si_la_duena_murio_la_entrada_pasa_a_una_superviviente() {
+        assert_eq!(choose_undo_target(false, Some("main"), "fm-2"), "main");
+    }
+
+    #[test]
+    fn si_la_duena_murio_y_no_queda_nadie_se_conserva_el_label_original() {
+        assert_eq!(choose_undo_target(false, None, "fm-2"), "fm-2");
+    }
+
+    #[test]
+    fn una_operacion_que_termina_tras_cerrar_su_ventana_se_puede_deshacer_desde_otra() {
+        use tauri::test::mock_app;
+        use tauri::{WebviewUrl, WebviewWindowBuilder};
+        let _pilas = CANDADO_PILAS.lock().unwrap_or_else(|e| e.into_inner());
+        let muerta = "fm-muerta-7001";
+        clear_for("main");
+        clear_for(muerta);
+
+        let app = mock_app();
+        WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+            .build()
+            .unwrap();
+
+        push_targeted(
+            app.handle(),
+            muerta,
+            "copy",
+            1,
+            false,
+            UndoAction::MoveBack {
+                pairs: vec![(PathBuf::from("/x/a"), PathBuf::from("/x/b"))],
+            },
+        );
+
+        let en_main = undo_info_for("main");
+        let en_muerta = undo_info_for(muerta);
+        clear_for("main");
+        clear_for(muerta);
+        assert!(
+            en_main.is_some(),
+            "la entrada debe quedar en la superviviente"
+        );
+        assert!(en_muerta.is_none(), "no debe quedar en el label muerto");
     }
 }

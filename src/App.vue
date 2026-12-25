@@ -128,6 +128,17 @@ onMounted(async () => {
 				}
 			}
 		);
+
+		// Handshake de readiness: ya montado el listener, se avisa al backend y se
+		// reclaman las rutas externas (bus / instancia única) que hayan llegado
+		// mientras la ventana todavía inicializaba. Sin esto, un pedido dirigido a una
+		// ventana recién enfocada o recién creada se perdía: `route` emitía una vez,
+		// antes de que este listener existiera. Va después de registrar el listener
+		// para que las siguientes ya lleguen por emisión directa.
+		const pendingExternalPaths = await invoke<string[]>('window_ready_for_paths');
+		for (const path of pendingExternalPaths) {
+			await workspacesStore.openNewTabGroup(path);
+		}
 	} catch (error: any) {
 		console.error('No se pudo escuchar las aperturas del backend', error);
 	}

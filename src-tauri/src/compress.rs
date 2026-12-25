@@ -268,7 +268,8 @@ fn supervise_compression<R: Runtime>(
             // Identidad del archivo recién generado, apenas el archivador termina OK
             // (no se re-statea al cierre): cierra el TOCTOU creación→captura.
             let identity = undo::FileIdentity::of(archive_path);
-            undo::push(
+            undo::push_targeted(
+                app,
                 label,
                 "compress",
                 1,
@@ -326,7 +327,9 @@ fn compress_cpio<R: Runtime>(
         Err(error) => return failure(format!("Failed to create archive file: {}", error)),
     };
 
-    let token = operation_id.as_ref().map(|id| register_operation(id));
+    let token = operation_id
+        .as_ref()
+        .map(|id| register_operation(id, label));
 
     let mut command = Command::new("cpio");
     command
@@ -503,7 +506,9 @@ pub(crate) fn compress_items_impl<R: Runtime>(
 
     let encrypt_7z = format == "7z" && password.is_some();
 
-    let token = operation_id.as_ref().map(|id| register_operation(id));
+    let token = operation_id
+        .as_ref()
+        .map(|id| register_operation(id, label));
 
     let mut command = Command::new(spec.program);
     command.current_dir(&parent).args(spec.leading_args);
@@ -1138,7 +1143,7 @@ mod tests {
         let cancelador = thread::spawn(move || {
             let limite = std::time::Instant::now() + Duration::from_secs(20);
             while std::time::Instant::now() < limite {
-                if crate::file_operations::cancel_file_operation(id.to_string()) {
+                if crate::file_operations::request_cancel(id) {
                     return true;
                 }
                 thread::sleep(Duration::from_millis(1));
