@@ -57,14 +57,6 @@ pub(crate) fn is_cancelled(token: &Option<Arc<AtomicBool>>) -> bool {
     token.as_ref().is_some_and(|t| t.load(Ordering::SeqCst))
 }
 
-/// El label de la ventana dueña de una operación en curso, si existe.
-fn operation_owner(id: &str) -> Option<String> {
-    ACTIVE_OPERATIONS
-        .lock()
-        .ok()
-        .and_then(|map| map.get(id).map(|handle| handle.owner.clone()))
-}
-
 /// `true` si `requester` es la ventana que lanzó la operación. Pura, para probar
 /// la autorización sin montar Tauri. Una operación desconocida (`None`) no la
 /// cancela nadie.
@@ -72,9 +64,32 @@ fn authorized_to_cancel(owner: Option<&str>, requester: &str) -> bool {
     owner == Some(requester)
 }
 
-/// Marca una operación como cancelada por su id, sin chequear quién lo pide. Es la
-/// mecánica interna: la usa el comando tras validar la ventana dueña, y los
-/// canceladores internos (compresión) y las pruebas, que ya son la dueña.
+/// Autoriza y señala la cancelación en una ÚNICA consulta del registro: mira la
+/// entrada del `id` una sola vez y, sólo si `requester` es su ventana dueña, marca
+/// su token. Atar la autorización y la señal a la MISMA entrada es lo que evita el
+/// TOCTOU: con dos consultas separadas —una para leer el dueño y otra para marcar
+/// el token— una entrada que se reemplace entre medio (los ids del productor IPC no
+/// son necesariamente únicos) dejaría autorizar una operación y cancelar otra. Toma
+/// el mapa prestado para poder probar el límite por ventana sin montar Tauri.
+fn cancel_if_authorized(
+    operations: &HashMap<String, OperationHandle>,
+    id: &str,
+    requester: &str,
+) -> bool {
+    match operations.get(id) {
+        Some(handle) if authorized_to_cancel(Some(&handle.owner), requester) => {
+            handle.token.store(true, Ordering::SeqCst);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Marca una operación como cancelada por su id, sin chequear quién lo pide.
+/// Infraestructura sólo de pruebas: simula la cancelación desde dentro (las pruebas
+/// de compresión y de las operaciones ya son la ventana dueña). El comando público
+/// autoriza y señala en una sola consulta del registro (ver `cancel_if_authorized`).
+#[cfg(test)]
 pub(crate) fn request_cancel(id: &str) -> bool {
     if let Ok(map) = ACTIVE_OPERATIONS.lock() {
         if let Some(handle) = map.get(id) {
@@ -91,11 +106,10 @@ pub(crate) fn request_cancel(id: &str) -> bool {
 /// no es de esta ventana —o que ya terminó— devuelve `false`.
 #[tauri::command]
 pub fn cancel_file_operation(operation_id: String, window: tauri::WebviewWindow) -> bool {
-    let owner = operation_owner(&operation_id);
-    if authorized_to_cancel(owner.as_deref(), window.label()) {
-        request_cancel(&operation_id)
-    } else {
-        false
+    // Autorización y señal bajo un solo lock, atadas a la misma entrada del mapa.
+    match ACTIVE_OPERATIONS.lock() {
+        Ok(operations) => cancel_if_authorized(&operations, &operation_id, window.label()),
+        Err(_) => false,
     }
 }
 
@@ -5226,17 +5240,46 @@ mod tests {
     }
 
     #[test]
-    fn la_operacion_registrada_recuerda_a_su_duena_y_se_cancela_por_id() {
+    fn otra_ventana_no_puede_cancelar_la_operacion_de_la_dueña() {
+        let token_x = Arc::new(AtomicBool::new(false));
+        let mut operaciones = HashMap::new();
+        operaciones.insert(
+            "op-X".to_string(),
+            OperationHandle {
+                token: token_x.clone(),
+                owner: "fm-A".to_string(),
+            },
+        );
+
+        assert!(
+            !cancel_if_authorized(&operaciones, "op-X", "fm-B"),
+            "una ventana ajena no cancela"
+        );
+        assert!(
+            !token_x.load(Ordering::SeqCst),
+            "el token de la dueña no se marca por pedido ajeno"
+        );
+
+        assert!(cancel_if_authorized(&operaciones, "op-X", "fm-A"));
+        assert!(token_x.load(Ordering::SeqCst));
+
+        assert!(!cancel_if_authorized(
+            &operaciones,
+            "op-inexistente",
+            "fm-A"
+        ));
+    }
+
+    #[test]
+    fn la_operacion_registrada_se_cancela_por_id_y_la_baja_la_borra() {
         let id = "op-dueno-9001";
         let token = register_operation(id, "fm-A");
 
-        assert_eq!(operation_owner(id).as_deref(), Some("fm-A"));
         assert!(!is_cancelled(&Some(token.clone())));
         assert!(request_cancel(id));
         assert!(is_cancelled(&Some(token)));
 
         unregister_operation(id);
-        assert_eq!(operation_owner(id), None);
         assert!(
             !request_cancel(id),
             "una operación dada de baja ya no existe"
@@ -5246,6 +5289,5 @@ mod tests {
     #[test]
     fn cancelar_una_operacion_inexistente_devuelve_falso() {
         assert!(!request_cancel("op-inexistente-9002"));
-        assert_eq!(operation_owner("op-inexistente-9002"), None);
     }
 }

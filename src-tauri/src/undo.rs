@@ -76,43 +76,28 @@ impl FileIdentity {
     }
 }
 
-/// Elige la ventana a cuya pila va una operación recién terminada. Normalmente es
-/// la dueña (`owner`); pero una operación larga —copiar, mover, borrar, comprimir—
-/// corre en un hilo aparte y puede terminar DESPUÉS de que su ventana se cerró. Su
-/// entrada de deshacer iría entonces a un label muerto, que ninguna ventana
-/// sobreviviente puede alcanzar. En ese caso la entrada pasa a una superviviente,
-/// para que el trabajo quede deshacible desde donde sí hay quién lo reciba. Pura,
-/// para probar la elección sin montar Tauri. Sin ninguna superviviente (backend a
-/// punto de salir) se cae al label original: no se pierde la entrada, sólo queda
-/// bajo un label sin ventana.
-fn choose_undo_target(owner_alive: bool, survivor: Option<&str>, owner: &str) -> String {
-    if owner_alive {
-        return owner.to_string();
-    }
-    survivor.unwrap_or(owner).to_string()
-}
-
-/// Como `push`, pero resolviendo la ventana destino contra el estado real de
-/// ventanas: si la dueña ya se cerró, la entrada va a una superviviente (ver
-/// `choose_undo_target`). Lo usan las operaciones que corren fuera del hilo
-/// principal, que son las que pueden terminar después del cierre de su ventana.
+/// Apila la entrada de deshacer de una operación que corre fuera del hilo
+/// principal —copiar, mover, borrar, comprimir—, que puede terminar DESPUÉS de que
+/// su ventana dueña se cerró.
+///
+/// **No adoptar.** Si la ventana dueña ya no está, la entrada NO la hereda una
+/// ventana superviviente: queda bajo el label muerto, inalcanzable, igual que en
+/// base. Adoptarla reexpone un camino de daño de datos —un superviviente
+/// ejecutaría el undo/redo heredado sin verificar la identidad ni el alcance de lo
+/// que la operación tocó: borrar rutas que el undo nunca restauró, borrar lo que
+/// otra ventana agregó dentro de un directorio copiado, restaurar la versión
+/// equivocada de un borrado—. El rediseño del handoff con verificación de
+/// identidad va en el seguimiento #218; hasta entonces el `app` se mantiene en la
+/// firma para ese trabajo, pero acá no se consulta el estado de ventanas.
 pub fn push_targeted<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
+    _app: &tauri::AppHandle<R>,
     owner: &str,
     kind: &str,
     item_count: usize,
     partial: bool,
     action: UndoAction,
 ) {
-    use tauri::Manager;
-    let owner_alive = app.get_webview_window(owner).is_some();
-    let survivor = if owner_alive {
-        None
-    } else {
-        crate::window::pick_target_window(app)
-    };
-    let target = choose_undo_target(owner_alive, survivor.as_deref(), owner);
-    push(&target, kind, item_count, partial, action);
+    push(owner, kind, item_count, partial, action);
 }
 
 /// The inverse of an operation that already succeeded.
@@ -1713,27 +1698,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn la_duena_viva_conserva_su_entrada_de_deshacer() {
-        assert_eq!(choose_undo_target(true, Some("main"), "fm-2"), "fm-2");
-        assert_eq!(choose_undo_target(true, None, "fm-2"), "fm-2");
-    }
-
-    #[test]
-    fn si_la_duena_murio_la_entrada_pasa_a_una_superviviente() {
-        assert_eq!(choose_undo_target(false, Some("main"), "fm-2"), "main");
-    }
-
-    #[test]
-    fn si_la_duena_murio_y_no_queda_nadie_se_conserva_el_label_original() {
-        assert_eq!(choose_undo_target(false, None, "fm-2"), "fm-2");
-    }
-
-    #[test]
-    fn una_operacion_que_termina_tras_cerrar_su_ventana_se_puede_deshacer_desde_otra() {
+    fn una_operacion_tardia_de_una_ventana_cerrada_no_la_hereda_una_superviviente() {
         use tauri::test::mock_app;
         use tauri::{WebviewUrl, WebviewWindowBuilder};
         let _pilas = CANDADO_PILAS.lock().unwrap_or_else(|e| e.into_inner());
-        let muerta = "fm-muerta-7001";
+        let muerta = "fm-cerrada-7001";
         clear_for("main");
         clear_for(muerta);
 
@@ -1758,9 +1727,47 @@ pub(crate) mod tests {
         clear_for("main");
         clear_for(muerta);
         assert!(
-            en_main.is_some(),
-            "la entrada debe quedar en la superviviente"
+            en_main.is_none(),
+            "la superviviente no debe heredar el deshacer de una ventana cerrada"
         );
-        assert!(en_muerta.is_none(), "no debe quedar en el label muerto");
+        assert!(
+            en_muerta.is_some(),
+            "la entrada no se pierde: queda bajo el label muerto"
+        );
+    }
+
+    #[test]
+    fn la_duena_viva_conserva_su_entrada_de_deshacer() {
+        use tauri::test::mock_app;
+        use tauri::{WebviewUrl, WebviewWindowBuilder};
+        let _pilas = CANDADO_PILAS.lock().unwrap_or_else(|e| e.into_inner());
+        let duena = "fm-viva-7002";
+        clear_for("main");
+        clear_for(duena);
+
+        let app = mock_app();
+        for label in ["main", duena] {
+            WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
+                .build()
+                .unwrap();
+        }
+
+        push_targeted(
+            app.handle(),
+            duena,
+            "copy",
+            1,
+            false,
+            UndoAction::MoveBack {
+                pairs: vec![(PathBuf::from("/x/a"), PathBuf::from("/x/b"))],
+            },
+        );
+
+        let en_duena = undo_info_for(duena);
+        let en_main = undo_info_for("main");
+        clear_for("main");
+        clear_for(duena);
+        assert!(en_duena.is_some());
+        assert!(en_main.is_none());
     }
 }
