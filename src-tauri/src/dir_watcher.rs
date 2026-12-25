@@ -97,6 +97,31 @@ fn invalidates_descendants(kind: &str) -> bool {
     matches!(kind, "rename" | "remove")
 }
 
+/// Un evento que se posterga por el debounce no puede perder su ancestro: si
+/// invalida descendientes, se acumula en `pending` para el aviso diferido.
+fn queue_ancestors_while_pending(pending: &mut Vec<String>, changed: Vec<String>, kind: &str) {
+    if invalidates_descendants(kind) {
+        pending.extend(changed);
+    }
+}
+
+/// En una emisión inmediata, combina los ancestros ya acumulados con los del
+/// evento actual y devuelve la lista completa a avisar, dejando `pending` vacío.
+/// Drenar acá es clave: si no, un evento que dispara la emisión sin invalidar
+/// descendientes (p. ej. un modify) limpiaría `pending_emit` y el timeout ya no
+/// volvería a drenar la cola, perdiendo un rename de ancestro encolado y dejando
+/// a la ventana descendiente en una ruta que ya no existe.
+fn drain_ancestors_on_emit(
+    pending: &mut Vec<String>,
+    changed: Vec<String>,
+    kind: &str,
+) -> Vec<String> {
+    if invalidates_descendants(kind) {
+        pending.extend(changed);
+    }
+    std::mem::take(pending)
+}
+
 /// `true` si `watched` cuelga por debajo de `ancestor` (descendiente **estricto**:
 /// no la misma ruta). Normaliza la barra final —el path vigilado llega con `/`
 /// final desde el frontend y el del evento sin ella desde el sistema de archivos—
@@ -304,23 +329,19 @@ pub async fn watch_directory(window: WebviewWindow, path: String) -> Result<(), 
                             log::error!("Failed to emit dir-change event: {}", err);
                         }
 
-                        if invalidates_descendants(kind) {
-                            notify_descendant_windows(
-                                &app_handle,
-                                &changed_paths,
-                                &label_for_thread,
-                            );
+                        // Drena los ancestros acumulados junto con los del evento
+                        // actual y los avisa de una vez (ver `drain_ancestors_on_emit`).
+                        let to_notify =
+                            drain_ancestors_on_emit(&mut pending_ancestors, changed_paths, kind);
+                        if !to_notify.is_empty() {
+                            notify_descendant_windows(&app_handle, &to_notify, &label_for_thread);
                         }
 
                         last_emit_time = Some(now);
                         pending_emit = false;
                     } else {
                         pending_emit = true;
-                        // El evento se posterga, pero el ancestro no se puede perder:
-                        // se acumula para el aviso diferido del timeout.
-                        if invalidates_descendants(kind) {
-                            pending_ancestors.extend(changed_paths);
-                        }
+                        queue_ancestors_while_pending(&mut pending_ancestors, changed_paths, kind);
                     }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -737,5 +758,57 @@ mod tests {
             "{payload}"
         );
         assert!(payload.contains("ancestor-change"), "{payload}");
+    }
+
+    #[test]
+    fn el_ancestro_encolado_se_drena_aunque_el_evento_inmediato_no_invalide() {
+        let mut pendientes = vec!["/work/parent".to_string()];
+
+        let avisar = drain_ancestors_on_emit(&mut pendientes, vec![], "modify");
+
+        assert_eq!(avisar, vec!["/work/parent".to_string()]);
+        assert!(pendientes.is_empty(), "la cola tiene que quedar vacía");
+    }
+
+    #[test]
+    fn la_emision_inmediata_que_invalida_avisa_su_propio_ancestro() {
+        let mut pendientes: Vec<String> = Vec::new();
+
+        let avisar =
+            drain_ancestors_on_emit(&mut pendientes, vec!["/work/p".to_string()], "rename");
+
+        assert_eq!(avisar, vec!["/work/p".to_string()]);
+        assert!(pendientes.is_empty());
+    }
+
+    #[test]
+    fn la_emision_inmediata_combina_lo_encolado_con_lo_nuevo_en_orden() {
+        let mut pendientes = vec!["/a".to_string()];
+
+        let avisar = drain_ancestors_on_emit(&mut pendientes, vec!["/b".to_string()], "remove");
+
+        assert_eq!(avisar, vec!["/a".to_string(), "/b".to_string()]);
+        assert!(pendientes.is_empty());
+    }
+
+    #[test]
+    fn la_emision_inmediata_que_no_invalida_ignora_los_ancestros_nuevos() {
+        let mut pendientes: Vec<String> = Vec::new();
+
+        let avisar = drain_ancestors_on_emit(&mut pendientes, vec!["/x".to_string()], "modify");
+
+        assert!(avisar.is_empty());
+        assert!(pendientes.is_empty());
+    }
+
+    #[test]
+    fn el_evento_diferido_acumula_ancestros_solo_si_invalida_descendientes() {
+        let mut pendientes: Vec<String> = Vec::new();
+
+        queue_ancestors_while_pending(&mut pendientes, vec!["/m".to_string()], "modify");
+        assert!(pendientes.is_empty(), "un modify no encola");
+
+        queue_ancestors_while_pending(&mut pendientes, vec!["/r".to_string()], "rename");
+        assert_eq!(pendientes, vec!["/r".to_string()]);
     }
 }
