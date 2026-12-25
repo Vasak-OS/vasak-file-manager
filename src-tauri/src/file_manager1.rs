@@ -73,12 +73,24 @@ pub fn route<R: Runtime>(app: &AppHandle<R>, paths: &[PathBuf]) {
 
     match target {
         Some(window) => {
-            // Enfocar y emitir van sobre ESE handle, sin una segunda consulta por
+            // Enfocar va siempre sobre ESE handle, sin una segunda consulta por
             // label que pudiera encontrarlo ya cerrado y perder el pedido en vez de
             // haberlo redirigido a otra ventana viva.
             let _ = window.unminimize();
             let _ = window.set_focus();
-            let _ = window.emit_to(window.label(), OPEN_PATHS_EVENT, as_strings);
+            // El handshake de readiness: si la ventana elegida todavía no montó su
+            // listener de `open-paths` (recién enfocada o recién creada), emitir se
+            // perdería. El gate retiene el pedido y la ventana lo drena al avisar que
+            // está lista; si ya lo está, se emite en el acto.
+            match window::route_paths_for(window.label(), as_strings) {
+                Some(paths) => {
+                    let _ = window.emit_to(window.label(), OPEN_PATHS_EVENT, paths);
+                }
+                None => {
+                    // Encolado: la ventana reclamará las rutas con
+                    // `window_ready_for_paths` en cuanto su listener esté montado.
+                }
+            }
         }
         None => {
             if let Err(error) = window::open_window_with_paths(app, as_strings) {
@@ -252,6 +264,10 @@ mod tests {
         window.listen(OPEN_PATHS_EVENT, move |evento| {
             guardado.lock().unwrap().push(evento.payload().to_string());
         });
+        // El handshake de readiness: `route` sólo emite a una ventana que ya avisó
+        // que su listener está montado. En producción lo hace el frontend al cargar;
+        // acá se marca a mano para ejercitar la emisión.
+        crate::window::mark_ready_and_drain("main");
 
         route(app.handle(), paths);
 
@@ -284,6 +300,7 @@ mod tests {
         window.listen(OPEN_PATHS_EVENT, move |evento| {
             guardado.lock().unwrap().push(evento.payload().to_string());
         });
+        crate::window::mark_ready_and_drain("main");
         let bus = FileManager1 {
             app: app.handle().clone(),
         };
@@ -357,6 +374,7 @@ mod tests {
         window.listen(OPEN_PATHS_EVENT, move |_| {
             *contador.lock().unwrap() += 1;
         });
+        crate::window::mark_ready_and_drain("main");
 
         route(app.handle(), &[PathBuf::from("/a")]);
 
@@ -381,6 +399,10 @@ mod tests {
         let c2 = recibidos_otra.clone();
         principal.listen(OPEN_PATHS_EVENT, move |_| *c1.lock().unwrap() += 1);
         otra.listen(OPEN_PATHS_EVENT, move |_| *c2.lock().unwrap() += 1);
+        // La elegida (con `main` presente y sin foco, es `main`) tiene que estar
+        // lista para que el aviso se emita en vez de encolarse.
+        crate::window::mark_ready_and_drain("main");
+        crate::window::mark_ready_and_drain("fm-prueba-dirigido");
 
         route(app.handle(), &[PathBuf::from("/a")]);
 
@@ -436,6 +458,9 @@ mod tests {
         for (ventana, contador) in ventanas.iter().zip(&recibidos) {
             let contador = contador.clone();
             ventana.listen(OPEN_PATHS_EVENT, move |_| *contador.lock().unwrap() += 1);
+            // Cualquiera de las tres puede ser la elegida: todas listas, así la que
+            // toque emite.
+            crate::window::mark_ready_and_drain(ventana.label());
         }
 
         route(app.handle(), &[PathBuf::from("/a")]);

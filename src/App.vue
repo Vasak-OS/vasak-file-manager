@@ -120,14 +120,60 @@ onMounted(async () => {
 	// ventana ignorando en silencio toda apertura por instancia única y bus.
 	try {
 		const workspacesStore = useWorkspacesStore();
+
+		// Las aperturas se encadenan en una sola promesa FIFO: el lote de arranque
+		// —rutas que el `route` dejó pendientes mientras la ventana inicializaba— y
+		// los eventos `open-paths` en vivo comparten la misma cola. Sin esto, una
+		// apertura en vuelo del lote puede dejar que un evento en vivo se cuele en el
+		// medio: todas las pestañas abren igual, pero queda al frente una más vieja
+		// en vez de la última pedida. Cada apertura atrapa su propio error para no
+		// cortar las que siguen.
+		let openQueue: Promise<void> = Promise.resolve();
+		const enqueueOpen = (path: string): Promise<void> => {
+			openQueue = openQueue
+				.then(() => workspacesStore.openNewTabGroup(path))
+				.catch((error: unknown) => console.error('No se pudo abrir la ruta encolada', path, error));
+			return openQueue;
+		};
+
+		// Hasta tener encolado el lote de arranque —más viejo que cualquier evento en
+		// vivo—, los eventos en vivo se retienen para no adelantarse a él.
+		let startupDrained = false;
+		const bufferedLive: string[] = [];
+
 		unListenOpenPaths.value = await getCurrentWebviewWindow().listen<string[]>(
 			'open-paths',
 			async (event) => {
+				// El payload entero se encola antes de ceder: esperar ruta por ruta
+				// dejaría que otro evento en vivo se colara entre sus rutas. Después se
+				// espera sólo la cola de la última para reflejar que las aperturas
+				// terminaron, sin ceder en el medio del lote.
+				let tail: Promise<void> | undefined;
 				for (const path of event.payload) {
-					await workspacesStore.openNewTabGroup(path);
+					if (startupDrained) tail = enqueueOpen(path);
+					else bufferedLive.push(path);
 				}
+				if (tail) await tail;
 			}
 		);
+
+		// Handshake de readiness: ya montado el listener, se avisa al backend y se
+		// reclaman las rutas externas (bus / instancia única) que hayan llegado
+		// mientras la ventana todavía inicializaba. Sin esto, un pedido dirigido a una
+		// ventana recién enfocada o recién creada se perdía: `route` emitía una vez,
+		// antes de que este listener existiera. Va después de registrar el listener
+		// para que las siguientes ya lleguen por emisión directa.
+		const pendingExternalPaths = await invoke<string[]>('window_ready_for_paths');
+		// El lote entero se encola antes de ceder: encolar y esperar ruta por ruta
+		// dejaría que un evento en vivo entrara en el medio del lote. La promesa que
+		// devuelve `enqueueOpen` ya atrapa su propio error, así que se descarta con
+		// `void` (se espera el drenaje al final de la cola, no cada apertura).
+		for (const path of pendingExternalPaths ?? []) void enqueueOpen(path);
+		// Encolado el lote, se habilitan los eventos en vivo: primero los retenidos,
+		// y de acá en más cada evento se encola directo.
+		startupDrained = true;
+		for (const path of bufferedLive) void enqueueOpen(path);
+		bufferedLive.length = 0;
 	} catch (error: any) {
 		console.error('No se pudo escuchar las aperturas del backend', error);
 	}

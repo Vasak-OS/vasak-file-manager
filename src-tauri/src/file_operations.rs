@@ -21,14 +21,28 @@ use crate::undo::now_secs;
 use crate::utils::normalize_path;
 
 // Cancellation tokens for in-flight file operations, keyed by an operation id
-// the frontend supplies (same idea as dir_size's ACTIVE_CALCULATIONS).
-static ACTIVE_OPERATIONS: Lazy<Mutex<HashMap<String, Arc<AtomicBool>>>> =
+// the frontend supplies (same idea as dir_size's ACTIVE_CALCULATIONS). Cada
+// operación recuerda además el label de la ventana que la lanzó: con varias
+// ventanas sobre un mismo backend, sólo la dueña puede cancelarla (el progreso
+// sigue siendo broadcast para el aro de actividad del panel, #190).
+struct OperationHandle {
+    token: Arc<AtomicBool>,
+    owner: String,
+}
+
+static ACTIVE_OPERATIONS: Lazy<Mutex<HashMap<String, OperationHandle>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
-pub(crate) fn register_operation(id: &str) -> Arc<AtomicBool> {
+pub(crate) fn register_operation(id: &str, owner: &str) -> Arc<AtomicBool> {
     let token = Arc::new(AtomicBool::new(false));
     if let Ok(mut map) = ACTIVE_OPERATIONS.lock() {
-        map.insert(id.to_string(), token.clone());
+        map.insert(
+            id.to_string(),
+            OperationHandle {
+                token: token.clone(),
+                owner: owner.to_string(),
+            },
+        );
     }
     token
 }
@@ -43,16 +57,60 @@ pub(crate) fn is_cancelled(token: &Option<Arc<AtomicBool>>) -> bool {
     token.as_ref().is_some_and(|t| t.load(Ordering::SeqCst))
 }
 
-/// Request cancellation of an in-flight copy/move/delete by operation id.
-#[tauri::command]
-pub fn cancel_file_operation(operation_id: String) -> bool {
+/// `true` si `requester` es la ventana que lanzó la operación. Pura, para probar
+/// la autorización sin montar Tauri. Una operación desconocida (`None`) no la
+/// cancela nadie.
+fn authorized_to_cancel(owner: Option<&str>, requester: &str) -> bool {
+    owner == Some(requester)
+}
+
+/// Autoriza y señala la cancelación en una ÚNICA consulta del registro: mira la
+/// entrada del `id` una sola vez y, sólo si `requester` es su ventana dueña, marca
+/// su token. Atar la autorización y la señal a la MISMA entrada es lo que evita el
+/// TOCTOU: con dos consultas separadas —una para leer el dueño y otra para marcar
+/// el token— una entrada que se reemplace entre medio (los ids del productor IPC no
+/// son necesariamente únicos) dejaría autorizar una operación y cancelar otra. Toma
+/// el mapa prestado para poder probar el límite por ventana sin montar Tauri.
+fn cancel_if_authorized(
+    operations: &HashMap<String, OperationHandle>,
+    id: &str,
+    requester: &str,
+) -> bool {
+    match operations.get(id) {
+        Some(handle) if authorized_to_cancel(Some(&handle.owner), requester) => {
+            handle.token.store(true, Ordering::SeqCst);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Marca una operación como cancelada por su id, sin chequear quién lo pide.
+/// Infraestructura sólo de pruebas: simula la cancelación desde dentro (las pruebas
+/// de compresión y de las operaciones ya son la ventana dueña). El comando público
+/// autoriza y señala en una sola consulta del registro (ver `cancel_if_authorized`).
+#[cfg(test)]
+pub(crate) fn request_cancel(id: &str) -> bool {
     if let Ok(map) = ACTIVE_OPERATIONS.lock() {
-        if let Some(token) = map.get(&operation_id) {
-            token.store(true, Ordering::SeqCst);
+        if let Some(handle) = map.get(id) {
+            handle.token.store(true, Ordering::SeqCst);
             return true;
         }
     }
     false
+}
+
+/// Pide cancelar una copia/mover/borrar/comprimir en curso. Con multiventana, sólo
+/// la ventana que la lanzó tiene autoridad: otra ventana ve el progreso (broadcast,
+/// para el panel) pero no puede cortar un trabajo que no inició. Una operación que
+/// no es de esta ventana —o que ya terminó— devuelve `false`.
+#[tauri::command]
+pub fn cancel_file_operation(operation_id: String, window: tauri::WebviewWindow) -> bool {
+    // Autorización y señal bajo un solo lock, atadas a la misma entrada del mapa.
+    match ACTIVE_OPERATIONS.lock() {
+        Ok(operations) => cancel_if_authorized(&operations, &operation_id, window.label()),
+        Err(_) => false,
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -740,7 +798,9 @@ pub(crate) fn copy_items_impl<R: Runtime>(
     let mut last_error: Option<String> = None;
 
     let total = source_paths.len();
-    let token = operation_id.as_ref().map(|id| register_operation(id));
+    let token = operation_id
+        .as_ref()
+        .map(|id| register_operation(id, label));
 
     // Progreso por bytes: se precalcula el total y se acumula lo copiado, con los
     // eventos throttleados para no inundar el bridge de Tauri.
@@ -895,7 +955,8 @@ pub(crate) fn copy_items_impl<R: Runtime>(
         unregister_operation(id);
     }
 
-    undo::push(
+    undo::push_targeted(
+        &app,
         label,
         "copy",
         created.len(),
@@ -954,7 +1015,9 @@ pub(crate) fn move_items_impl<R: Runtime>(
     }
 
     let total = source_paths.len();
-    let token = operation_id.as_ref().map(|id| register_operation(id));
+    let token = operation_id
+        .as_ref()
+        .map(|id| register_operation(id, label));
 
     let report = move_paths(
         &source_paths,
@@ -970,7 +1033,8 @@ pub(crate) fn move_items_impl<R: Runtime>(
         unregister_operation(id);
     }
 
-    undo::push(
+    undo::push_targeted(
+        &app,
         label,
         "move",
         report.moved_pairs.len(),
@@ -1658,7 +1722,9 @@ pub(crate) fn delete_items_impl<R: Runtime>(
 ) -> FileOperationResult {
     let allow_elevation = allow_elevation.unwrap_or(true);
     let total = paths.len();
-    let token = operation_id.as_ref().map(|id| register_operation(id));
+    let token = operation_id
+        .as_ref()
+        .map(|id| register_operation(id, label));
     let deleted_after = now_secs();
 
     let report = delete_paths(
@@ -1674,7 +1740,8 @@ pub(crate) fn delete_items_impl<R: Runtime>(
         unregister_operation(id);
     }
 
-    undo::push(
+    undo::push_targeted(
+        &app,
         label,
         "delete",
         report.trashed.len(),
@@ -3625,7 +3692,7 @@ mod tests {
         // La persona cancela en cuanto ve el primer avance, como lo haría el botón
         // de la ventana: por el id de la operación.
         app.listen("file-operation-progress", |_| {
-            cancel_file_operation("impl-copia-cancelada".to_string());
+            request_cancel("impl-copia-cancelada");
         });
         let resultado = copy_items_impl(
             vec![texto(&uno), texto(&dos)],
@@ -3641,7 +3708,7 @@ mod tests {
         assert_eq!(resultado.error.as_deref(), Some("Operation cancelled"));
         assert!(!destino.join("dos.bin").exists(), "el resto no se toca");
         // La operación se da de baja: cancelarla de nuevo ya no encuentra nada.
-        assert!(!cancel_file_operation("impl-copia-cancelada".to_string()));
+        assert!(!request_cancel("impl-copia-cancelada"));
         cleanup(&dir);
     }
 
@@ -3663,7 +3730,7 @@ mod tests {
 
         let app = mock_app();
         app.listen("file-operation-progress", |_| {
-            cancel_file_operation("impl-copia-cancelada-elevada".to_string());
+            request_cancel("impl-copia-cancelada-elevada");
         });
         let resultado = copy_items_impl(
             vec![texto(&origen), texto(&otro)],
@@ -5163,5 +5230,64 @@ mod tests {
             progress(1, 1, 1000, 1000).launcher_progress(),
             Some((1.0, false))
         );
+    }
+
+    #[test]
+    fn solo_la_ventana_duena_esta_autorizada_a_cancelar() {
+        assert!(authorized_to_cancel(Some("fm-A"), "fm-A"));
+        assert!(!authorized_to_cancel(Some("fm-A"), "fm-B"));
+        assert!(!authorized_to_cancel(None, "fm-A"));
+    }
+
+    #[test]
+    fn otra_ventana_no_puede_cancelar_la_operacion_de_la_dueña() {
+        let token_x = Arc::new(AtomicBool::new(false));
+        let mut operaciones = HashMap::new();
+        operaciones.insert(
+            "op-X".to_string(),
+            OperationHandle {
+                token: token_x.clone(),
+                owner: "fm-A".to_string(),
+            },
+        );
+
+        assert!(
+            !cancel_if_authorized(&operaciones, "op-X", "fm-B"),
+            "una ventana ajena no cancela"
+        );
+        assert!(
+            !token_x.load(Ordering::SeqCst),
+            "el token de la dueña no se marca por pedido ajeno"
+        );
+
+        assert!(cancel_if_authorized(&operaciones, "op-X", "fm-A"));
+        assert!(token_x.load(Ordering::SeqCst));
+
+        assert!(!cancel_if_authorized(
+            &operaciones,
+            "op-inexistente",
+            "fm-A"
+        ));
+    }
+
+    #[test]
+    fn la_operacion_registrada_se_cancela_por_id_y_la_baja_la_borra() {
+        let id = "op-dueno-9001";
+        let token = register_operation(id, "fm-A");
+
+        assert!(!is_cancelled(&Some(token.clone())));
+        assert!(request_cancel(id));
+        assert!(is_cancelled(&Some(token)));
+
+        unregister_operation(id);
+        assert!(
+            !request_cancel(id),
+            "una operación dada de baja ya no existe"
+        );
+    }
+
+    #[test]
+    fn cancelar_una_operacion_inexistente_devuelve_falso() {
+        assert!(!request_cancel("op-inexistente-9002"));
     }
 }

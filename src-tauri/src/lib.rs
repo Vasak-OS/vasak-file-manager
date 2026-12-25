@@ -161,6 +161,9 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 dir_watcher::stop_watchers_for_window(window.label());
+                // Olvida el estado de readiness/encolado de la ventana cerrada, para
+                // que el gate de ruteo no acumule labels muertos.
+                window::forget_route_gate(window.label());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -229,6 +232,7 @@ pub fn run() {
             read_file::read_pdf_preview,
             window::open_new_window,
             window::take_pending_paths,
+            window::window_ready_for_paths,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

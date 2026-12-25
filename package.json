@@ -1,7 +1,7 @@
 {
 	"name": "vasak-file-manager",
 	"private": true,
-	"version": "0.52.0",
+	"version": "0.52.1",
 	"type": "module",
 	"scripts": {
 		"dev": "bunx --bun vite",
@@ -34,7 +34,7 @@
 		"@vasakgroup/plugin-vsk-contextual-menu": "^2.0.4",
 		"@vasakgroup/plugin-vsk-journal": "^2.0.2",
 		"@vasakgroup/tauri-plugin-i18n": "^2.3.2",
-		"@vasakgroup/vue-libvasak": "^2.24.1",
+		"@vasakgroup/vue-libvasak": "^2.26.0",
 		"@vue/devtools-api": "^8.2.1",
 		"lodash.clonedeep": "^4.5.0",
 		"path": "^0.12.7",

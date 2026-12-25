@@ -10,7 +10,7 @@
 //! identifica por su label (`fm-<n>`), y el estado por ventana —el historial de
 //! deshacer, los watchers de directorio, las rutas iniciales— se keya por él.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -37,6 +37,79 @@ fn lock_pending() -> MutexGuard<'static, HashMap<String, Vec<String>>> {
     PENDING_PATHS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// El handshake de readiness para pedidos externos (bus / instancia única).
+///
+/// `route` puede elegir una ventana `fm-*` recién enfocada o recién creada cuyo
+/// listener de `open-paths` todavía no está montado: se registra DESPUÉS de la
+/// init del workspace. Si `route` emitiera ahí sin más, el aviso se perdería, y
+/// `take_pending_paths` sólo trae las rutas sembradas al CREAR la ventana, no las
+/// que llegan después. Con este gate, el backend retiene el pedido hasta que la
+/// ventana avisa que su listener quedó montado (`window_ready_for_paths`) y recién
+/// ahí se lo entrega, sin que la siembra inicial lo pise (son mapas aparte).
+struct RouteGate {
+    /// Ventanas cuyo listener de `open-paths` ya está montado.
+    ready: HashSet<String>,
+    /// Rutas externas que llegaron antes de que la ventana estuviera lista,
+    /// esperando a que avise para drenarlas.
+    queued: HashMap<String, Vec<String>>,
+}
+
+static ROUTE_GATE: Lazy<Mutex<RouteGate>> = Lazy::new(|| {
+    Mutex::new(RouteGate {
+        ready: HashSet::new(),
+        queued: HashMap::new(),
+    })
+});
+
+fn lock_gate() -> MutexGuard<'static, RouteGate> {
+    ROUTE_GATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Qué hacer con un pedido externo dirigido a `label`. `Some(paths)`: la ventana
+/// ya está lista, emitir ahora. `None`: no lo está todavía, quedaron encoladas y se
+/// entregan cuando avise. El chequeo y el encolado van bajo el mismo lock, así no
+/// hay ventana entre comprobar que no está lista y encolar: si avisa en el medio,
+/// o bien ya estaba `ready` (se emite) o bien el drenado posterior ve lo encolado.
+pub(crate) fn route_paths_for(label: &str, paths: Vec<String>) -> Option<Vec<String>> {
+    let mut gate = lock_gate();
+    if gate.ready.contains(label) {
+        Some(paths)
+    } else {
+        gate.queued
+            .entry(label.to_string())
+            .or_default()
+            .extend(paths);
+        None
+    }
+}
+
+/// La ventana avisa que su listener de `open-paths` quedó montado: se la marca
+/// lista y se le entregan las rutas externas que llegaron mientras no lo estaba.
+pub(crate) fn mark_ready_and_drain(label: &str) -> Vec<String> {
+    let mut gate = lock_gate();
+    gate.ready.insert(label.to_string());
+    gate.queued.remove(label).unwrap_or_default()
+}
+
+/// Olvida el estado de readiness de una ventana cerrada. Los labels `fm-N` no se
+/// reusan, pero no dejar basura evita que `ready` y `queued` crezcan sin fin.
+pub(crate) fn forget_route_gate(label: &str) {
+    let mut gate = lock_gate();
+    gate.ready.remove(label);
+    gate.queued.remove(label);
+}
+
+/// La ventana reclama las rutas externas que llegaron antes de que su listener de
+/// `open-paths` estuviera montado, y queda marcada lista para las siguientes (que
+/// ya le llegan por emisión directa). La llama el frontend justo después de
+/// registrar ese listener.
+#[tauri::command]
+pub fn window_ready_for_paths(window: WebviewWindow) -> Vec<String> {
+    mark_ready_and_drain(window.label())
 }
 
 /// Le pone a una ventana el ícono de la aplicación, que `WebviewWindowBuilder` no
@@ -235,5 +308,65 @@ mod tests {
         assert_ne!(primera, segunda, "cada ventana tiene su propio label");
         assert!(take_pending_for(&primera).is_empty());
         assert!(take_pending_for(&segunda).is_empty());
+    }
+
+    #[test]
+    fn una_ventana_no_lista_encola_las_rutas_y_las_entrega_al_avisar() {
+        let label = "fm-ready-1001";
+
+        assert_eq!(route_paths_for(label, vec!["/a".into()]), None);
+        assert_eq!(route_paths_for(label, vec!["/b".into(), "/c".into()]), None);
+
+        assert_eq!(mark_ready_and_drain(label), ["/a", "/b", "/c"]);
+        assert!(
+            mark_ready_and_drain(label).is_empty(),
+            "lo entregado no se entrega dos veces"
+        );
+        forget_route_gate(label);
+    }
+
+    #[test]
+    fn una_ventana_lista_recibe_las_rutas_directo_y_no_se_encolan() {
+        let label = "fm-ready-1002";
+        assert!(mark_ready_and_drain(label).is_empty());
+
+        assert_eq!(
+            route_paths_for(label, vec!["/x".into()]),
+            Some(vec!["/x".to_string()])
+        );
+        assert!(
+            mark_ready_and_drain(label).is_empty(),
+            "una ventana lista no acumula nada"
+        );
+        forget_route_gate(label);
+    }
+
+    #[test]
+    fn olvidar_la_ventana_borra_lo_listo_y_lo_encolado() {
+        let label = "fm-ready-1003";
+        assert_eq!(route_paths_for(label, vec!["/viejo".into()]), None);
+        forget_route_gate(label);
+        assert!(
+            mark_ready_and_drain(label).is_empty(),
+            "lo encolado se descartó al olvidar"
+        );
+        forget_route_gate(label);
+
+        // Tras olvidar, deja de estar lista: vuelve a encolar en vez de emitir.
+        assert_eq!(route_paths_for(label, vec!["/nuevo".into()]), None);
+        assert_eq!(mark_ready_and_drain(label), ["/nuevo"]);
+        forget_route_gate(label);
+    }
+
+    #[test]
+    fn la_readiness_de_una_ventana_no_afecta_a_otra() {
+        let lista = "fm-ready-1004";
+        let otra = "fm-ready-1005";
+        mark_ready_and_drain(lista);
+
+        assert_eq!(route_paths_for(otra, vec!["/p".into()]), None);
+        assert_eq!(mark_ready_and_drain(otra), ["/p"]);
+        forget_route_gate(lista);
+        forget_route_gate(otra);
     }
 }

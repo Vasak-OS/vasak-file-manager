@@ -76,6 +76,30 @@ impl FileIdentity {
     }
 }
 
+/// Apila la entrada de deshacer de una operación que corre fuera del hilo
+/// principal —copiar, mover, borrar, comprimir—, que puede terminar DESPUÉS de que
+/// su ventana dueña se cerró.
+///
+/// **No adoptar.** Si la ventana dueña ya no está, la entrada NO la hereda una
+/// ventana superviviente: queda bajo el label muerto, inalcanzable, igual que en
+/// base. Adoptarla reexpone un camino de daño de datos —un superviviente
+/// ejecutaría el undo/redo heredado sin verificar la identidad ni el alcance de lo
+/// que la operación tocó: borrar rutas que el undo nunca restauró, borrar lo que
+/// otra ventana agregó dentro de un directorio copiado, restaurar la versión
+/// equivocada de un borrado—. El rediseño del handoff con verificación de
+/// identidad va en el seguimiento #218; hasta entonces el `app` se mantiene en la
+/// firma para ese trabajo, pero acá no se consulta el estado de ventanas.
+pub fn push_targeted<R: tauri::Runtime>(
+    _app: &tauri::AppHandle<R>,
+    owner: &str,
+    kind: &str,
+    item_count: usize,
+    partial: bool,
+    action: UndoAction,
+) {
+    push(owner, kind, item_count, partial, action);
+}
+
 /// The inverse of an operation that already succeeded.
 #[derive(Debug, Clone)]
 pub enum UndoAction {
@@ -1671,5 +1695,79 @@ pub(crate) mod tests {
         assert!(!dir.exists());
 
         let _ = fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn una_operacion_tardia_de_una_ventana_cerrada_no_la_hereda_una_superviviente() {
+        use tauri::test::mock_app;
+        use tauri::{WebviewUrl, WebviewWindowBuilder};
+        let _pilas = CANDADO_PILAS.lock().unwrap_or_else(|e| e.into_inner());
+        let muerta = "fm-cerrada-7001";
+        clear_for("main");
+        clear_for(muerta);
+
+        let app = mock_app();
+        WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+            .build()
+            .unwrap();
+
+        push_targeted(
+            app.handle(),
+            muerta,
+            "copy",
+            1,
+            false,
+            UndoAction::MoveBack {
+                pairs: vec![(PathBuf::from("/x/a"), PathBuf::from("/x/b"))],
+            },
+        );
+
+        let en_main = undo_info_for("main");
+        let en_muerta = undo_info_for(muerta);
+        clear_for("main");
+        clear_for(muerta);
+        assert!(
+            en_main.is_none(),
+            "la superviviente no debe heredar el deshacer de una ventana cerrada"
+        );
+        assert!(
+            en_muerta.is_some(),
+            "la entrada no se pierde: queda bajo el label muerto"
+        );
+    }
+
+    #[test]
+    fn la_duena_viva_conserva_su_entrada_de_deshacer() {
+        use tauri::test::mock_app;
+        use tauri::{WebviewUrl, WebviewWindowBuilder};
+        let _pilas = CANDADO_PILAS.lock().unwrap_or_else(|e| e.into_inner());
+        let duena = "fm-viva-7002";
+        clear_for("main");
+        clear_for(duena);
+
+        let app = mock_app();
+        for label in ["main", duena] {
+            WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
+                .build()
+                .unwrap();
+        }
+
+        push_targeted(
+            app.handle(),
+            duena,
+            "copy",
+            1,
+            false,
+            UndoAction::MoveBack {
+                pairs: vec![(PathBuf::from("/x/a"), PathBuf::from("/x/b"))],
+            },
+        );
+
+        let en_duena = undo_info_for(duena);
+        let en_main = undo_info_for("main");
+        clear_for("main");
+        clear_for(duena);
+        assert!(en_duena.is_some());
+        assert!(en_main.is_none());
     }
 }
