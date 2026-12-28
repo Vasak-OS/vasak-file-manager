@@ -1791,4 +1791,102 @@ pub(crate) mod tests {
         assert!(en_duena.is_some());
         assert!(en_main.is_none());
     }
+
+    /// Mira el mapa directo: `undo_info_for` y compañía re-crean la entrada vacía
+    /// con `.entry(..).or_insert_with(..)`, así que no sirven para saber si la
+    /// clave sigue ahí.
+    fn clave_en_mapa(stacks: &Stacks, label: &str) -> bool {
+        stacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(label)
+    }
+
+    #[test]
+    fn al_cerrarse_una_ventana_se_da_de_baja_su_label_de_las_dos_pilas() {
+        let _pilas = CANDADO_PILAS.lock().unwrap_or_else(|e| e.into_inner());
+        let label = "fm-cerrada-218";
+        push(
+            label,
+            "move",
+            1,
+            false,
+            UndoAction::MoveBack {
+                pairs: vec![(PathBuf::from("/x/a"), PathBuf::from("/x/b"))],
+            },
+        );
+        assert!(clave_en_mapa(&UNDO_STACKS, label));
+        assert!(clave_en_mapa(&REDO_STACKS, label));
+
+        forget_window(label);
+
+        let en_deshacer = clave_en_mapa(&UNDO_STACKS, label);
+        let en_rehacer = clave_en_mapa(&REDO_STACKS, label);
+        assert!(!en_deshacer, "el label sigue en la pila de deshacer");
+        assert!(!en_rehacer, "el label sigue en la pila de rehacer");
+    }
+
+    #[test]
+    fn al_cerrarse_una_ventana_se_olvida_tambien_lo_rehacible() {
+        let _pilas = CANDADO_PILAS.lock().unwrap_or_else(|e| e.into_inner());
+        let label = "fm-cerrada-rehacer-218";
+        let dir = temp_dir("forget-window-redo");
+        let original = dir.join("original.txt");
+        let movido = dir.join("movido.txt");
+        fs::write(&movido, b"contenido").unwrap();
+        push(
+            label,
+            "move",
+            1,
+            false,
+            UndoAction::MoveBack {
+                pairs: vec![(movido.clone(), original.clone())],
+            },
+        );
+        let resultado = undo_for(label);
+        assert!(resultado.success, "deshacer falló: {:?}", resultado.error);
+        assert!(
+            redo_info_for(label).is_some(),
+            "debía quedar algo rehacible"
+        );
+
+        forget_window(label);
+
+        let en_deshacer = clave_en_mapa(&UNDO_STACKS, label);
+        let en_rehacer = clave_en_mapa(&REDO_STACKS, label);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(!en_deshacer);
+        assert!(!en_rehacer);
+    }
+
+    #[test]
+    fn olvidar_una_ventana_no_toca_las_pilas_de_las_demas() {
+        let _pilas = CANDADO_PILAS.lock().unwrap_or_else(|e| e.into_inner());
+        let (cerrada, viva) = ("fm-cerrada-218b", "fm-viva-218b");
+        for label in [cerrada, viva] {
+            push(
+                label,
+                "move",
+                1,
+                false,
+                UndoAction::MoveBack {
+                    pairs: vec![(PathBuf::from("/x/a"), PathBuf::from("/x/b"))],
+                },
+            );
+        }
+
+        forget_window(cerrada);
+
+        let viva_intacta = clave_en_mapa(&UNDO_STACKS, viva) && undo_info_for(viva).is_some();
+        clear_for(viva);
+        forget_window(viva);
+        assert!(viva_intacta);
+    }
+
+    #[test]
+    fn olvidar_un_label_que_no_existe_no_rompe() {
+        let _pilas = CANDADO_PILAS.lock().unwrap_or_else(|e| e.into_inner());
+        forget_window("fm-nunca-existio-218");
+        assert!(!clave_en_mapa(&UNDO_STACKS, "fm-nunca-existio-218"));
+    }
 }
