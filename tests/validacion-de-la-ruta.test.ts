@@ -187,3 +187,27 @@ describe('el reparto entre refrescar y validar', () => {
 		expect(navigation.currentPath.value).toBe(ANCESTOR_PATH);
 	});
 });
+
+describe('la validación no pisa una navegación que ocurrió mientras preguntaba (#221)', () => {
+	test('si la ventana navega a otra carpeta mientras `path_exists` está en vuelo, la redirección tardía se descarta', async () => {
+		const NEW_FOLDER = '/destino/subcarpeta/';
+
+		mountNavigation();
+		await openFolder();
+
+		// La pregunta sale con la ruta vieja; antes de contestar, la ventana
+		// navega a otra carpeta válida. La respuesta —`false`: la vieja ya no
+		// está— llega tarde.
+		responder('path_exists', async () => {
+			await navigation.navigateToPath(NEW_FOLDER);
+
+			return false;
+		});
+
+		await notifyChange(OTHER_PATH);
+
+		// Sin la guardia, la redirección correría sobre la carpeta nueva y la
+		// mandaría a su padre (`/destino/`).
+		expect(navigation.currentPath.value).toBe(NEW_FOLDER);
+	});
+});

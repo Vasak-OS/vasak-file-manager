@@ -60,6 +60,11 @@ export function useFileBrowserNavigation(
 	let watcherRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 	let watcherValidationTimer: ReturnType<typeof setTimeout> | null = null;
 
+	// Avanza cada vez que la ventana navega a otra carpeta. La invalidación por
+	// ancestro ata su redirección a este token: si la ventana navegó mientras la
+	// validación estaba en vuelo, la redirección quedó vieja y se descarta (#221).
+	let navigationToken = 0;
+
 	function cancelPendingDirectoryRecord() {
 		if (pendingDirectoryRecordTimer) {
 			clearTimeout(pendingDirectoryRecordTimer);
@@ -216,6 +221,14 @@ export function useFileBrowserNavigation(
 	async function validateCurrentPath(): Promise<void> {
 		if (!currentPath.value) return;
 
+		// La validación la dispara el aviso de invalidación por ancestro, y es
+		// asíncrona: entre que pregunta y contesta, la ventana puede navegar a
+		// otra carpeta válida. Se ata la redirección al token de navegación: si
+		// avanzó mientras la pregunta estaba en vuelo, la ventana ya se fue a otro
+		// lado y la redirección apuntaría a un destino viejo —peor, al ancestro de
+		// la carpeta nueva—, así que se descarta (#221).
+		const tokenAtStart = navigationToken;
+
 		// `path_exists` y no `read_dir`: para saber si la carpeta existe no hace
 		// falta que el backend la liste entera con el `stat` de cada entrada, y
 		// esto corre cada vez que el vigilante avisa de un cambio en otra ruta.
@@ -226,10 +239,14 @@ export function useFileBrowserNavigation(
 		try {
 			const exists = await invoke<boolean>('path_exists', { path: currentPath.value });
 
+			if (navigationToken !== tokenAtStart) return;
+
 			if (!exists) {
 				await navigateToNearestExistingAncestor();
 			}
 		} catch {
+			if (navigationToken !== tokenAtStart) return;
+
 			// Si falla la invocación misma —el puente caído, el comando ausente—
 			// tampoco hay forma de saber que la carpeta siga ahí: mismo camino
 			// que antes, al ancestro existente más cercano.
@@ -282,6 +299,10 @@ export function useFileBrowserNavigation(
 			dirContents.value = result;
 			currentPath.value = result.path;
 			pathInput.value = result.path;
+
+			// La ventana cambió de carpeta: toda validación por ancestro en vuelo
+			// quedó vieja y no debe redirigir este destino nuevo (#221).
+			navigationToken += 1;
 
 			const currentTab = tab();
 
