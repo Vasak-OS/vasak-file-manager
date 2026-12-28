@@ -21,6 +21,7 @@ import { useUserPathsStore } from '@/stores/storage/user-paths';
 import { useUserSettingsStore } from '@/stores/storage/user-settings';
 import { useWorkspacesStore } from '@/stores/storage/workspaces';
 import { saveTheme } from '@/tools/theme-cache';
+import { conReintento } from '@/utils/handshake';
 
 let unListenConfig: Ref<UnlistenFn | null> = ref(null);
 // El backend avisa con `open-paths` cuando otra invocación —instancia única o
@@ -163,14 +164,28 @@ onMounted(async () => {
 		// ventana recién enfocada o recién creada se perdía: `route` emitía una vez,
 		// antes de que este listener existiera. Va después de registrar el listener
 		// para que las siguientes ya lleguen por emisión directa.
-		const pendingExternalPaths = await invoke<string[]>('window_ready_for_paths');
+		// Se reintenta: si este `invoke` rechaza y no se reintentara, la ventana
+		// nunca quedaría marcada lista en el backend y dejaría de recibir las
+		// aperturas externas para siempre. Si aun así se agotan los intentos, se
+		// avisa (degradación visible) y se sigue —no se corta—, para que la cola en
+		// vivo igual se habilite abajo en vez de quedar retenida sin fin.
+		let pendingExternalPaths: string[] = [];
+		try {
+			pendingExternalPaths = await conReintento(() => invoke<string[]>('window_ready_for_paths'));
+		} catch (handshakeError: any) {
+			console.error(
+				'El handshake de readiness falló tras reintentar; esta ventana puede no recibir aperturas externas',
+				handshakeError
+			);
+		}
 		// El lote entero se encola antes de ceder: encolar y esperar ruta por ruta
 		// dejaría que un evento en vivo entrara en el medio del lote. La promesa que
 		// devuelve `enqueueOpen` ya atrapa su propio error, así que se descarta con
 		// `void` (se espera el drenaje al final de la cola, no cada apertura).
 		for (const path of pendingExternalPaths ?? []) void enqueueOpen(path);
 		// Encolado el lote, se habilitan los eventos en vivo: primero los retenidos,
-		// y de acá en más cada evento se encola directo.
+		// y de acá en más cada evento se encola directo. Va fuera del `catch` para
+		// que un handshake fallido no deje los eventos en vivo retenidos para siempre.
 		startupDrained = true;
 		for (const path of bufferedLive) void enqueueOpen(path);
 		bufferedLive.length = 0;

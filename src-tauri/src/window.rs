@@ -56,6 +56,51 @@ struct RouteGate {
     queued: HashMap<String, Vec<String>>,
 }
 
+/// Techo de rutas encoladas por ventana no lista. Una ventana viva pero que nunca
+/// avisa —su listener no montó, o un cliente del bus la martilla con pedidos antes
+/// de que esté lista— haría crecer su cola sin fin en el backend compartido. Al
+/// pasar el techo se descartan las más viejas (las últimas son la intención más
+/// reciente de quien pide); es la presión de contra (backpressure) de la cola.
+const MAX_QUEUED_PATHS: usize = 1024;
+
+/// Encola `paths` en la cola de una ventana sin pasar `MAX_QUEUED_PATHS` rutas y,
+/// sobre todo, sin que la cola retenga capacidad proporcional al lote entrante: un
+/// `ShowFolders` enorme no debe dejar la cola con `len` acotado pero capacidad
+/// gigante reservada, que es justo la memoria que se quiere acotar.
+///
+/// Si la suma excede el techo se descartan las más viejas (primero la cola vieja,
+/// después el frente del lote), con constancia de cuántas —un descarte silencioso
+/// escondería un cliente que inunda la cola—. Cuando el lote por sí solo llena el
+/// techo, la cola se reconstruye con capacidad exacta en vez de extender sobre el
+/// lote enorme, para no heredar su reserva.
+fn push_bounded(queue: &mut Vec<String>, paths: Vec<String>) {
+    let total = queue.len() + paths.len();
+    if total <= MAX_QUEUED_PATHS {
+        queue.extend(paths);
+        return;
+    }
+
+    let descartadas = total - MAX_QUEUED_PATHS;
+    if descartadas < queue.len() {
+        // Alcanza con descartar las más viejas de la cola; el lote entra entero (y
+        // es más chico que el techo, así que extender no desborda la reserva).
+        queue.drain(0..descartadas);
+        queue.extend(paths);
+    } else {
+        // El lote por sí solo llena o excede el techo: la cola vieja se va entera y
+        // sólo sobreviven las últimas `MAX_QUEUED_PATHS` del lote. Se reconstruye
+        // con capacidad exacta para no quedarse con la reserva del lote enorme.
+        let del_lote = descartadas - queue.len();
+        let mut acotada = Vec::with_capacity(MAX_QUEUED_PATHS);
+        acotada.extend(paths.into_iter().skip(del_lote));
+        *queue = acotada;
+    }
+    log::warn!(
+        "[vasak-file-manager] cola de ruteo llena: se descartaron {descartadas} rutas \
+         viejas (techo {MAX_QUEUED_PATHS})"
+    );
+}
+
 static ROUTE_GATE: Lazy<Mutex<RouteGate>> = Lazy::new(|| {
     Mutex::new(RouteGate {
         ready: HashSet::new(),
@@ -79,10 +124,7 @@ pub(crate) fn route_paths_for(label: &str, paths: Vec<String>) -> Option<Vec<Str
     if gate.ready.contains(label) {
         Some(paths)
     } else {
-        gate.queued
-            .entry(label.to_string())
-            .or_default()
-            .extend(paths);
+        push_bounded(gate.queued.entry(label.to_string()).or_default(), paths);
         None
     }
 }
@@ -101,6 +143,24 @@ pub(crate) fn forget_route_gate(label: &str) {
     let mut gate = lock_gate();
     gate.ready.remove(label);
     gate.queued.remove(label);
+}
+
+/// Tras encolar un pedido para una ventana que todavía no estaba lista, descarta lo
+/// encolado si la ventana ya no está viva (`alive == false`).
+///
+/// La ventana elegida puede cerrarse justo entre que se la confirma viva y que el
+/// pedido se encola: su handler de cierre llama `forget_route_gate` ANTES de que el
+/// pedido entre en la cola, así que lo encolado quedaría bajo un label muerto que
+/// ninguna ventana va a reclamar (`window_ready_for_paths` nunca llega) ni limpiar.
+/// Reconfirmar la vida DESPUÉS de encolar lo detecta: si está muerta, se limpia.
+///
+/// `alive` se evalúa con el lock del gate ya liberado a propósito: consultar el
+/// registro de ventanas de Tauri bajo este lock lo invertiría contra el handler de
+/// cierre (que toma primero el de Tauri y después éste), y eso traba.
+pub(crate) fn forget_if_dead(label: &str, alive: bool) {
+    if !alive {
+        forget_route_gate(label);
+    }
 }
 
 /// La ventana reclama las rutas externas que llegaron antes de que su listener de
@@ -368,5 +428,97 @@ mod tests {
         assert_eq!(mark_ready_and_drain(otra), ["/p"]);
         forget_route_gate(lista);
         forget_route_gate(otra);
+    }
+
+    #[test]
+    fn la_cola_de_una_ventana_no_lista_no_pasa_del_techo_y_descarta_las_viejas() {
+        let label = "fm-cota-2001";
+        let de_mas = 50;
+        for n in 0..(MAX_QUEUED_PATHS + de_mas) {
+            assert_eq!(route_paths_for(label, vec![format!("/{n}")]), None);
+        }
+
+        let drenadas = mark_ready_and_drain(label);
+
+        assert_eq!(drenadas.len(), MAX_QUEUED_PATHS, "la cola quedó acotada");
+        assert_eq!(
+            drenadas.first().map(String::as_str),
+            Some(format!("/{de_mas}").as_str()),
+            "se descartaron las más viejas del frente"
+        );
+        assert_eq!(
+            drenadas.last().map(String::as_str),
+            Some(format!("/{}", MAX_QUEUED_PATHS + de_mas - 1).as_str()),
+            "la más reciente se conserva"
+        );
+        forget_route_gate(label);
+    }
+
+    #[test]
+    fn un_solo_pedido_mayor_que_el_techo_tambien_queda_acotado() {
+        let label = "fm-cota-2002";
+        let lote: Vec<String> = (0..MAX_QUEUED_PATHS + 10)
+            .map(|n| format!("/{n}"))
+            .collect();
+
+        assert_eq!(route_paths_for(label, lote), None);
+
+        let drenadas = mark_ready_and_drain(label);
+        assert_eq!(drenadas.len(), MAX_QUEUED_PATHS);
+        assert_eq!(drenadas.first().map(String::as_str), Some("/10"));
+        forget_route_gate(label);
+    }
+
+    #[test]
+    fn por_debajo_del_techo_no_se_descarta_nada() {
+        let label = "fm-cota-2003";
+        let lote: Vec<String> = (0..MAX_QUEUED_PATHS).map(|n| format!("/{n}")).collect();
+
+        assert_eq!(route_paths_for(label, lote.clone()), None);
+
+        assert_eq!(mark_ready_and_drain(label), lote);
+        forget_route_gate(label);
+    }
+
+    #[test]
+    fn lo_encolado_bajo_una_ventana_ya_cerrada_se_limpia() {
+        let label = "fm-cota-2004";
+        assert_eq!(route_paths_for(label, vec!["/huerfana".into()]), None);
+
+        forget_if_dead(label, false);
+
+        assert!(
+            mark_ready_and_drain(label).is_empty(),
+            "la entrada del label muerto no quedó huérfana"
+        );
+        forget_route_gate(label);
+    }
+
+    #[test]
+    fn lo_encolado_bajo_una_ventana_viva_se_conserva() {
+        let label = "fm-cota-2005";
+        assert_eq!(route_paths_for(label, vec!["/viva".into()]), None);
+
+        forget_if_dead(label, true);
+
+        assert_eq!(mark_ready_and_drain(label), ["/viva"]);
+        forget_route_gate(label);
+    }
+
+    #[test]
+    fn la_cola_no_retiene_la_capacidad_de_un_lote_enorme() {
+        let mut cola: Vec<String> = Vec::new();
+
+        push_bounded(
+            &mut cola,
+            (0..MAX_QUEUED_PATHS * 4).map(|n| n.to_string()).collect(),
+        );
+
+        assert_eq!(cola.len(), MAX_QUEUED_PATHS);
+        assert!(
+            cola.capacity() <= MAX_QUEUED_PATHS,
+            "la cola no retiene la reserva del lote enorme (capacidad {})",
+            cola.capacity()
+        );
     }
 }
