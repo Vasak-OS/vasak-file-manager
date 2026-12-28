@@ -164,6 +164,10 @@ pub fn run() {
                 // Olvida el estado de readiness/encolado de la ventana cerrada, para
                 // que el gate de ruteo no acumule labels muertos.
                 window::forget_route_gate(window.label());
+                // Lo mismo con las pilas de deshacer/rehacer: con "no adoptar" (#216)
+                // la entrada de una operación tardía queda bajo este label, que ya no
+                // alcanza ninguna ventana viva; sin esto se acumulan labels muertos.
+                undo::forget_window(window.label());
             }
         })
         .invoke_handler(tauri::generate_handler![

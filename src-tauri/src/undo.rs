@@ -652,6 +652,27 @@ fn clear_for(label: &str) {
     }
 }
 
+/// Olvida las pilas de deshacer y rehacer de una ventana que se cerró.
+///
+/// Con "no adoptar" (#216) la entrada de una operación que termina después de
+/// cerrarse su ventana dueña queda bajo el label de esa ventana, que ya no se
+/// alcanza desde ninguna ventana viva. Sin esto, cada ventana que se abre y se
+/// cierra deja su par de pilas en el mapa para siempre: la misma acumulación de
+/// labels muertos que el gate de ruteo (#219). El handler `WindowEvent::Destroyed`
+/// lo llama al cerrarse la ventana, junto a `forget_route_gate`.
+///
+/// Quita la entrada del mapa, no sólo vacía el `Vec` (como `clear_for`): dejar la
+/// entrada vacía sería la misma acumulación por label muerto que se quiere evitar.
+/// Es la paridad con `forget_route_gate`, que también da de baja la clave.
+pub fn forget_window(label: &str) {
+    for stacks in [&UNDO_STACKS, &REDO_STACKS] {
+        let mut map = stacks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.remove(label);
+    }
+}
+
 /// Deshace la última operación de la ventana: aplica la inversa de la pila de
 /// deshacer y, si sale, deja su inversa rehacible en la de rehacer.
 fn undo_for(label: &str) -> UndoResult {
