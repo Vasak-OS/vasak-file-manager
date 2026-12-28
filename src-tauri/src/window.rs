@@ -63,20 +63,42 @@ struct RouteGate {
 /// reciente de quien pide); es la presión de contra (backpressure) de la cola.
 const MAX_QUEUED_PATHS: usize = 1024;
 
-/// Encola `paths` en la cola de una ventana sin pasar `MAX_QUEUED_PATHS`: si la
-/// suma excede el techo, se descartan las entradas más viejas del frente y se deja
-/// constancia de cuántas, porque un descarte silencioso escondería un cliente que
-/// inunda la cola. La cola queda acotada pase lo que pase.
+/// Encola `paths` en la cola de una ventana sin pasar `MAX_QUEUED_PATHS` rutas y,
+/// sobre todo, sin que la cola retenga capacidad proporcional al lote entrante: un
+/// `ShowFolders` enorme no debe dejar la cola con `len` acotado pero capacidad
+/// gigante reservada, que es justo la memoria que se quiere acotar.
+///
+/// Si la suma excede el techo se descartan las más viejas (primero la cola vieja,
+/// después el frente del lote), con constancia de cuántas —un descarte silencioso
+/// escondería un cliente que inunda la cola—. Cuando el lote por sí solo llena el
+/// techo, la cola se reconstruye con capacidad exacta en vez de extender sobre el
+/// lote enorme, para no heredar su reserva.
 fn push_bounded(queue: &mut Vec<String>, paths: Vec<String>) {
-    queue.extend(paths);
-    if queue.len() > MAX_QUEUED_PATHS {
-        let descartadas = queue.len() - MAX_QUEUED_PATHS;
-        queue.drain(0..descartadas);
-        log::warn!(
-            "[vasak-file-manager] cola de ruteo llena: se descartaron {descartadas} rutas \
-             viejas (techo {MAX_QUEUED_PATHS})"
-        );
+    let total = queue.len() + paths.len();
+    if total <= MAX_QUEUED_PATHS {
+        queue.extend(paths);
+        return;
     }
+
+    let descartadas = total - MAX_QUEUED_PATHS;
+    if descartadas < queue.len() {
+        // Alcanza con descartar las más viejas de la cola; el lote entra entero (y
+        // es más chico que el techo, así que extender no desborda la reserva).
+        queue.drain(0..descartadas);
+        queue.extend(paths);
+    } else {
+        // El lote por sí solo llena o excede el techo: la cola vieja se va entera y
+        // sólo sobreviven las últimas `MAX_QUEUED_PATHS` del lote. Se reconstruye
+        // con capacidad exacta para no quedarse con la reserva del lote enorme.
+        let del_lote = descartadas - queue.len();
+        let mut acotada = Vec::with_capacity(MAX_QUEUED_PATHS);
+        acotada.extend(paths.into_iter().skip(del_lote));
+        *queue = acotada;
+    }
+    log::warn!(
+        "[vasak-file-manager] cola de ruteo llena: se descartaron {descartadas} rutas \
+         viejas (techo {MAX_QUEUED_PATHS})"
+    );
 }
 
 static ROUTE_GATE: Lazy<Mutex<RouteGate>> = Lazy::new(|| {
@@ -481,5 +503,22 @@ mod tests {
 
         assert_eq!(mark_ready_and_drain(label), ["/viva"]);
         forget_route_gate(label);
+    }
+
+    #[test]
+    fn la_cola_no_retiene_la_capacidad_de_un_lote_enorme() {
+        let mut cola: Vec<String> = Vec::new();
+
+        push_bounded(
+            &mut cola,
+            (0..MAX_QUEUED_PATHS * 4).map(|n| n.to_string()).collect(),
+        );
+
+        assert_eq!(cola.len(), MAX_QUEUED_PATHS);
+        assert!(
+            cola.capacity() <= MAX_QUEUED_PATHS,
+            "la cola no retiene la reserva del lote enorme (capacidad {})",
+            cola.capacity()
+        );
     }
 }

@@ -6,7 +6,7 @@
  * eventos `open-paths` en vivo retenidos para siempre.
  */
 
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import App from '@/App.vue';
@@ -28,6 +28,7 @@ async function hasta(condicion: () => boolean, limiteMs = 3000) {
 
 let abiertas: Array<string | undefined>;
 let consolaError: ReturnType<typeof mock>;
+const consolaErrorOriginal = console.error;
 
 async function abrirLaVentana(handshake: () => unknown): Promise<VueWrapper> {
 	olvidarTodo();
@@ -57,6 +58,10 @@ beforeEach(() => {
 	olvidarTodo();
 	consolaError = mock(() => {});
 	console.error = consolaError as never;
+});
+
+afterEach(() => {
+	console.error = consolaErrorOriginal;
 });
 
 describe('handshake de readiness', () => {
