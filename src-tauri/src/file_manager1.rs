@@ -89,6 +89,14 @@ pub fn route<R: Runtime>(app: &AppHandle<R>, paths: &[PathBuf]) {
                 None => {
                     // Encolado: la ventana reclamará las rutas con
                     // `window_ready_for_paths` en cuanto su listener esté montado.
+                    // Salvo que se haya cerrado en el ínterin: ahí su `forget` ya
+                    // corrió y lo encolado quedaría bajo un label muerto. Se
+                    // reconfirma la vida (con el lock del gate ya liberado) y, si no
+                    // está, se limpia para no filtrar la entrada.
+                    window::forget_if_dead(
+                        window.label(),
+                        app.get_webview_window(window.label()).is_some(),
+                    );
                 }
             }
         }
@@ -532,5 +540,27 @@ mod tests {
 
         assert_eq!(elegido.unwrap().label(), "fm-a");
         assert_eq!(*consultas.borrow(), ["fm-muerto", "fm-a"]);
+    }
+
+    /// Una ventana viva que todavía no avisó que está lista: el pedido queda
+    /// encolado para cuando avise y la reconfirmación de vida (rama `None` de
+    /// `route`) no lo descarta. Label propio: el gate es estático y compartido, y
+    /// otras pruebas dejan `main` marcada lista.
+    #[test]
+    fn route_a_una_ventana_viva_no_lista_encola_y_no_descarta() {
+        let label = "fm-ruta-viva-3001";
+        let app = tauri::test::mock_app();
+        tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::default())
+            .build()
+            .unwrap();
+
+        route(app.handle(), &[PathBuf::from("/a")]);
+
+        assert_eq!(
+            crate::window::mark_ready_and_drain(label),
+            ["/a"],
+            "lo encolado para una ventana viva se conserva hasta que avise"
+        );
+        crate::window::forget_route_gate(label);
     }
 }
