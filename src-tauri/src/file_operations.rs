@@ -33,6 +33,13 @@ struct OperationHandle {
 static ACTIVE_OPERATIONS: Lazy<Mutex<HashMap<String, OperationHandle>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
+// Cada registro acuña un token `Arc<AtomicBool>` nuevo: su identidad de puntero
+// ES la identidad de ESTA instancia de operación. Atar registro, cancelación y
+// limpieza a esa instancia —no sólo al id— es lo que impide que un reemplazo bajo
+// el mismo id confunda las tres fases. Si el id ya tenía una entrada viva, esta la
+// reemplaza y pasa a ser la instancia que vale para cancelar y limpiar; la vieja
+// conserva su propio token (la copia que devolvió su registro) para seguir mirando
+// si la cancelaron, pero su baja ya no puede tocar el handle del reemplazo.
 pub(crate) fn register_operation(id: &str, owner: &str) -> Arc<AtomicBool> {
     let token = Arc::new(AtomicBool::new(false));
     if let Ok(mut map) = ACTIVE_OPERATIONS.lock() {
@@ -47,9 +54,21 @@ pub(crate) fn register_operation(id: &str, owner: &str) -> Arc<AtomicBool> {
     token
 }
 
-pub(crate) fn unregister_operation(id: &str) {
+/// Da de baja una operación por su id, pero SÓLO si la entrada del mapa sigue
+/// siendo la misma instancia que la registró —el mismo `Arc` de token, por
+/// identidad de puntero—. Si otra operación reemplazó el id entre medio (los ids
+/// que provee el productor IPC no son necesariamente únicos), su handle no se
+/// toca: borrarlo por id dejaría al reemplazo registrado a medias, incancelable y
+/// con su token huérfano. Mismo idioma `Arc::ptr_eq` que `remove_if_owned` del
+/// watcher de directorios.
+pub(crate) fn unregister_operation(id: &str, token: &Arc<AtomicBool>) {
     if let Ok(mut map) = ACTIVE_OPERATIONS.lock() {
-        map.remove(id);
+        if map
+            .get(id)
+            .is_some_and(|handle| Arc::ptr_eq(&handle.token, token))
+        {
+            map.remove(id);
+        }
     }
 }
 
@@ -951,8 +970,8 @@ pub(crate) fn copy_items_impl<R: Runtime>(
     // Evento final: la barra tiene que llegar a 100% aunque haya habido omisiones
     // o fallos, así que se fuerza `processed_bytes == total_bytes`.
     progress.emit(total, "", total_bytes, true);
-    if let Some(id) = &operation_id {
-        unregister_operation(id);
+    if let (Some(id), Some(token)) = (&operation_id, &token) {
+        unregister_operation(id, token);
     }
 
     undo::push_targeted(
@@ -1029,8 +1048,8 @@ pub(crate) fn move_items_impl<R: Runtime>(
 
     flush_after_write(!report.moved_pairs.is_empty(), destination);
     emit_progress(&app, &operation_id, "move", total, total, "");
-    if let Some(id) = &operation_id {
-        unregister_operation(id);
+    if let (Some(id), Some(token)) = (&operation_id, &token) {
+        unregister_operation(id, token);
     }
 
     undo::push_targeted(
@@ -1736,8 +1755,8 @@ pub(crate) fn delete_items_impl<R: Runtime>(
     );
 
     emit_progress(&app, &operation_id, "delete", total, total, "");
-    if let Some(id) = &operation_id {
-        unregister_operation(id);
+    if let (Some(id), Some(token)) = (&operation_id, &token) {
+        unregister_operation(id, token);
     }
 
     undo::push_targeted(
@@ -5277,9 +5296,9 @@ mod tests {
 
         assert!(!is_cancelled(&Some(token.clone())));
         assert!(request_cancel(id));
-        assert!(is_cancelled(&Some(token)));
+        assert!(is_cancelled(&Some(token.clone())));
 
-        unregister_operation(id);
+        unregister_operation(id, &token);
         assert!(
             !request_cancel(id),
             "una operación dada de baja ya no existe"
@@ -5289,5 +5308,64 @@ mod tests {
     #[test]
     fn cancelar_una_operacion_inexistente_devuelve_falso() {
         assert!(!request_cancel("op-inexistente-9002"));
+    }
+
+    #[test]
+    fn la_baja_de_la_instancia_vieja_no_borra_el_handle_del_reemplazo() {
+        let id = "op-reemplazo-9003";
+        let token_a = register_operation(id, "fm-A");
+        let token_b = register_operation(id, "fm-B");
+
+        // Termina la vieja y da de baja con SU token: no debe tocar a la nueva.
+        unregister_operation(id, &token_a);
+
+        {
+            let mapa = ACTIVE_OPERATIONS.lock().expect("registro envenenado");
+            assert!(
+                cancel_if_authorized(&mapa, id, "fm-B"),
+                "el reemplazo sigue registrado y su dueña puede cancelarlo"
+            );
+        }
+        assert!(
+            token_b.load(Ordering::SeqCst),
+            "la cancelación llega al token del reemplazo"
+        );
+        assert!(
+            !token_a.load(Ordering::SeqCst),
+            "el token de la instancia vieja no se marca"
+        );
+
+        unregister_operation(id, &token_b);
+    }
+
+    #[test]
+    fn solo_la_baja_de_la_misma_instancia_borra_y_la_cancelacion_va_al_reemplazo() {
+        let id = "op-reemplazo-9004";
+        let token_a = register_operation(id, "fm-A");
+        let token_b = register_operation(id, "fm-B");
+
+        assert!(request_cancel(id));
+        assert!(
+            token_b.load(Ordering::SeqCst),
+            "tras el reemplazo, cancelar por id señala a la instancia nueva"
+        );
+        assert!(
+            !token_a.load(Ordering::SeqCst),
+            "y nunca a la vieja, que ya no está en el registro"
+        );
+
+        // La baja con el token viejo es un no-op: la entrada sigue siendo la de B.
+        unregister_operation(id, &token_a);
+        assert!(
+            request_cancel(id),
+            "la baja de la vieja no borró la entrada del reemplazo"
+        );
+
+        // La baja con el token de la misma instancia sí la borra.
+        unregister_operation(id, &token_b);
+        assert!(
+            !request_cancel(id),
+            "la baja de la misma instancia da de baja la entrada"
+        );
     }
 }

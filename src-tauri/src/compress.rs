@@ -227,8 +227,8 @@ fn supervise_compression<R: Runtime>(
             Err(error) => {
                 kill_and_reap(&mut child);
 
-                if let Some(id) = operation_id {
-                    unregister_operation(id);
+                if let (Some(id), Some(token)) = (operation_id, &token) {
+                    unregister_operation(id, token);
                 }
 
                 let _ = std::fs::remove_file(archive_path);
@@ -247,8 +247,8 @@ fn supervise_compression<R: Runtime>(
         "",
     );
 
-    if let Some(id) = operation_id {
-        unregister_operation(id);
+    if let (Some(id), Some(token)) = (operation_id, &token) {
+        unregister_operation(id, token);
     }
 
     if cancelled {
@@ -345,8 +345,8 @@ fn compress_cpio<R: Runtime>(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            if let Some(id) = &operation_id {
-                unregister_operation(id);
+            if let (Some(id), Some(token)) = (&operation_id, &token) {
+                unregister_operation(id, token);
             }
 
             let _ = std::fs::remove_file(&archive_path);
@@ -535,8 +535,8 @@ pub(crate) fn compress_items_impl<R: Runtime>(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            if let Some(id) = &operation_id {
-                unregister_operation(id);
+            if let (Some(id), Some(token)) = (&operation_id, &token) {
+                unregister_operation(id, token);
             }
 
             return failure(format!(
