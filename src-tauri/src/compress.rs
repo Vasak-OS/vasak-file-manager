@@ -9,9 +9,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Runtime};
 use walkdir::WalkDir;
 
-use crate::file_operations::{
-    emit_progress, is_cancelled, register_operation, unregister_operation,
-};
+use crate::file_operations::{emit_progress, is_cancelled, register_operation, OperationGuard};
 use crate::undo;
 
 /// How often the supervisor loop checks for cancellation / publishes progress.
@@ -227,10 +225,8 @@ fn supervise_compression<R: Runtime>(
             Err(error) => {
                 kill_and_reap(&mut child);
 
-                if let Some(id) = operation_id {
-                    unregister_operation(id);
-                }
-
+                // La baja del registro la hace el guard de la operación en el
+                // llamador al salir del alcance (sea por este retorno o por el final).
                 let _ = std::fs::remove_file(archive_path);
 
                 return failure(format!("Failed while waiting for {}: {}", program, error));
@@ -246,10 +242,6 @@ fn supervise_compression<R: Runtime>(
         total_entries,
         "",
     );
-
-    if let Some(id) = operation_id {
-        unregister_operation(id);
-    }
 
     if cancelled {
         // A killed archiver leaves a truncated file behind; don't keep it.
@@ -327,9 +319,10 @@ fn compress_cpio<R: Runtime>(
         Err(error) => return failure(format!("Failed to create archive file: {}", error)),
     };
 
-    let token = operation_id
+    let operation_guard = operation_id
         .as_ref()
-        .map(|id| register_operation(id, label));
+        .and_then(|id| register_operation(id, label));
+    let token = operation_guard.as_ref().map(OperationGuard::token);
 
     let mut command = Command::new("cpio");
     command
@@ -345,10 +338,7 @@ fn compress_cpio<R: Runtime>(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            if let Some(id) = &operation_id {
-                unregister_operation(id);
-            }
-
+            // La baja del registro la hace `operation_guard` al salir del alcance.
             let _ = std::fs::remove_file(&archive_path);
 
             return failure(format!("Failed to run cpio: {}. Is cpio installed?", error));
@@ -506,9 +496,10 @@ pub(crate) fn compress_items_impl<R: Runtime>(
 
     let encrypt_7z = format == "7z" && password.is_some();
 
-    let token = operation_id
+    let operation_guard = operation_id
         .as_ref()
-        .map(|id| register_operation(id, label));
+        .and_then(|id| register_operation(id, label));
+    let token = operation_guard.as_ref().map(OperationGuard::token);
 
     let mut command = Command::new(spec.program);
     command.current_dir(&parent).args(spec.leading_args);
@@ -535,10 +526,7 @@ pub(crate) fn compress_items_impl<R: Runtime>(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            if let Some(id) = &operation_id {
-                unregister_operation(id);
-            }
-
+            // La baja del registro la hace `operation_guard` al salir del alcance.
             return failure(format!(
                 "Failed to run {}: {}. Is {} installed?",
                 spec.program, error, spec.package_hint

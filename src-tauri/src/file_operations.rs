@@ -33,24 +33,58 @@ struct OperationHandle {
 static ACTIVE_OPERATIONS: Lazy<Mutex<HashMap<String, OperationHandle>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
-pub(crate) fn register_operation(id: &str, owner: &str) -> Arc<AtomicBool> {
-    let token = Arc::new(AtomicBool::new(false));
-    if let Ok(mut map) = ACTIVE_OPERATIONS.lock() {
-        map.insert(
-            id.to_string(),
-            OperationHandle {
-                token: token.clone(),
-                owner: owner.to_string(),
-            },
-        );
-    }
-    token
+/// Lo que una operación en curso retiene mientras corre: ata su registro, su
+/// cancelación y su limpieza a UNA instancia. Mientras el guard vive, la operación
+/// es la dueña registrada de su id; al soltarse (en CUALQUIER salida: retorno o
+/// panic que desenrolla) su `Drop` da de baja la entrada. Como un id vivo no se
+/// reemplaza (ver `register_operation`), a lo sumo hay un guard por id, así que la
+/// baja por `Drop` nunca toca la instancia de otro.
+pub(crate) struct OperationGuard {
+    id: String,
+    token: Arc<AtomicBool>,
 }
 
-pub(crate) fn unregister_operation(id: &str) {
-    if let Ok(mut map) = ACTIVE_OPERATIONS.lock() {
-        map.remove(id);
+impl OperationGuard {
+    /// Token de cancelación de ESTA instancia, para mirar si la cancelaron.
+    pub(crate) fn token(&self) -> Arc<AtomicBool> {
+        self.token.clone()
     }
+}
+
+impl Drop for OperationGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = ACTIVE_OPERATIONS.lock() {
+            map.remove(&self.id);
+        }
+    }
+}
+
+/// Registra una operación bajo `id` y devuelve su guard. Si el id YA tiene una
+/// operación viva NO la reemplaza: devuelve `None`. Los ids que provee el productor
+/// IPC no son necesariamente únicos, y reemplazar una entrada viva le robaría la vía
+/// de cancelación a la dueña original (un pedido de cancelar su id iría a la nueva
+/// instancia y la autorización por ventana rechazaría a la vieja, que seguiría
+/// copiando/moviendo/borrando sin poder cortarse). La primera dueña conserva su
+/// entrada hasta que termina; una segunda operación con el mismo id corre sin token
+/// (incancelable) en vez de robársela. Con ids únicos (los UUID de la UI) la colisión
+/// no ocurre: esto es la red de seguridad.
+pub(crate) fn register_operation(id: &str, owner: &str) -> Option<OperationGuard> {
+    let mut map = ACTIVE_OPERATIONS.lock().ok()?;
+    if map.contains_key(id) {
+        return None;
+    }
+    let token = Arc::new(AtomicBool::new(false));
+    map.insert(
+        id.to_string(),
+        OperationHandle {
+            token: token.clone(),
+            owner: owner.to_string(),
+        },
+    );
+    Some(OperationGuard {
+        id: id.to_string(),
+        token,
+    })
 }
 
 pub(crate) fn is_cancelled(token: &Option<Arc<AtomicBool>>) -> bool {
@@ -798,9 +832,10 @@ pub(crate) fn copy_items_impl<R: Runtime>(
     let mut last_error: Option<String> = None;
 
     let total = source_paths.len();
-    let token = operation_id
+    let operation_guard = operation_id
         .as_ref()
-        .map(|id| register_operation(id, label));
+        .and_then(|id| register_operation(id, label));
+    let token = operation_guard.as_ref().map(OperationGuard::token);
 
     // Progreso por bytes: se precalcula el total y se acumula lo copiado, con los
     // eventos throttleados para no inundar el bridge de Tauri.
@@ -951,9 +986,7 @@ pub(crate) fn copy_items_impl<R: Runtime>(
     // Evento final: la barra tiene que llegar a 100% aunque haya habido omisiones
     // o fallos, así que se fuerza `processed_bytes == total_bytes`.
     progress.emit(total, "", total_bytes, true);
-    if let Some(id) = &operation_id {
-        unregister_operation(id);
-    }
+    // La baja del registro la hace `operation_guard` al salir del alcance (abajo).
 
     undo::push_targeted(
         &app,
@@ -1015,9 +1048,10 @@ pub(crate) fn move_items_impl<R: Runtime>(
     }
 
     let total = source_paths.len();
-    let token = operation_id
+    let operation_guard = operation_id
         .as_ref()
-        .map(|id| register_operation(id, label));
+        .and_then(|id| register_operation(id, label));
+    let token = operation_guard.as_ref().map(OperationGuard::token);
 
     let report = move_paths(
         &source_paths,
@@ -1029,9 +1063,7 @@ pub(crate) fn move_items_impl<R: Runtime>(
 
     flush_after_write(!report.moved_pairs.is_empty(), destination);
     emit_progress(&app, &operation_id, "move", total, total, "");
-    if let Some(id) = &operation_id {
-        unregister_operation(id);
-    }
+    // La baja del registro la hace `operation_guard` al salir del alcance (abajo).
 
     undo::push_targeted(
         &app,
@@ -1722,9 +1754,10 @@ pub(crate) fn delete_items_impl<R: Runtime>(
 ) -> FileOperationResult {
     let allow_elevation = allow_elevation.unwrap_or(true);
     let total = paths.len();
-    let token = operation_id
+    let operation_guard = operation_id
         .as_ref()
-        .map(|id| register_operation(id, label));
+        .and_then(|id| register_operation(id, label));
+    let token = operation_guard.as_ref().map(OperationGuard::token);
     let deleted_after = now_secs();
 
     let report = delete_paths(
@@ -1736,9 +1769,7 @@ pub(crate) fn delete_items_impl<R: Runtime>(
     );
 
     emit_progress(&app, &operation_id, "delete", total, total, "");
-    if let Some(id) = &operation_id {
-        unregister_operation(id);
-    }
+    // La baja del registro la hace `operation_guard` al salir del alcance (abajo).
 
     undo::push_targeted(
         &app,
@@ -5273,13 +5304,14 @@ mod tests {
     #[test]
     fn la_operacion_registrada_se_cancela_por_id_y_la_baja_la_borra() {
         let id = "op-dueno-9001";
-        let token = register_operation(id, "fm-A");
+        let guard = register_operation(id, "fm-A").expect("primer registro");
+        let token = guard.token();
 
         assert!(!is_cancelled(&Some(token.clone())));
         assert!(request_cancel(id));
         assert!(is_cancelled(&Some(token)));
 
-        unregister_operation(id);
+        drop(guard);
         assert!(
             !request_cancel(id),
             "una operación dada de baja ya no existe"
@@ -5289,5 +5321,50 @@ mod tests {
     #[test]
     fn cancelar_una_operacion_inexistente_devuelve_falso() {
         assert!(!request_cancel("op-inexistente-9002"));
+    }
+
+    #[test]
+    fn un_registro_con_id_vivo_se_rechaza_y_la_duena_original_sigue_cancelable() {
+        let id = "op-rechazo-9003";
+        let guard_a = register_operation(id, "fm-A").expect("primer registro");
+        let token_a = guard_a.token();
+
+        assert!(
+            register_operation(id, "fm-B").is_none(),
+            "no se reemplaza una entrada viva"
+        );
+
+        {
+            let mapa = ACTIVE_OPERATIONS.lock().expect("registro envenenado");
+            assert!(
+                cancel_if_authorized(&mapa, id, "fm-A"),
+                "la dueña original sigue registrada y puede cancelar"
+            );
+        }
+        assert!(
+            token_a.load(Ordering::SeqCst),
+            "la cancelación llega al token de la dueña original"
+        );
+
+        drop(guard_a);
+    }
+
+    #[test]
+    fn al_soltar_el_guard_el_id_queda_libre_para_registrarse_de_nuevo() {
+        let id = "op-baja-drop-9004";
+        let guard_a = register_operation(id, "fm-A").unwrap();
+        drop(guard_a);
+
+        let guard_b = register_operation(id, "fm-B").expect("el id se liberó al soltar el guard");
+        {
+            let mapa = ACTIVE_OPERATIONS.lock().expect("registro envenenado");
+            assert!(
+                cancel_if_authorized(&mapa, id, "fm-B"),
+                "el nuevo dueño puede cancelar"
+            );
+        }
+        assert!(guard_b.token().load(Ordering::SeqCst));
+
+        drop(guard_b);
     }
 }
